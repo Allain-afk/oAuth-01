@@ -1,37 +1,200 @@
-import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
 import type { ImportBackupResult } from '../hooks/useVault';
-import type { EncryptedVaultBackup, VaultStatus } from '../types/vault';
+import {
+  evaluatePassphraseStrength,
+  MAX_PASSPHRASE_HINT_LENGTH,
+  MIN_PASSPHRASE_LENGTH,
+} from '../lib/crypto';
+import { formatDate } from '../lib/format';
+import { isWebAuthnSupported } from '../lib/passkey';
+import type {
+  EncryptedVaultBackup,
+  PasskeyRecord,
+  VaultMeta,
+  VaultStatus,
+} from '../types/vault';
 
 interface SecurityBackupViewProps {
   vaultStatus: VaultStatus;
+  vaultMeta: VaultMeta | null;
+  passkeys: PasskeyRecord[];
   entryCount: number;
+  error: string | null;
   isBusy: boolean;
   onLockVault: () => void;
   onGoToVault: () => void;
+  onChangeMasterPassphrase: (
+    currentPassphrase: string,
+    newPassphrase: string,
+    newHint: string,
+  ) => Promise<boolean>;
+  onRotateRecoveryKey: (currentPassphrase: string) => Promise<string | null>;
+  onRegisterPasskey: (currentPassphrase: string, label: string) => Promise<boolean>;
+  onRemovePasskey: (passkeyId: string) => Promise<boolean>;
+  onUpgradeV1ToV2: (currentPassphrase: string, passphraseHint?: string) => Promise<string | null>;
   onExportBackup: () => EncryptedVaultBackup | null;
   onImportBackup: (rawBackup: unknown, backupPassphrase?: string) => Promise<ImportBackupResult>;
 }
 
 export function SecurityBackupView({
   vaultStatus,
+  vaultMeta,
+  passkeys,
   entryCount,
+  error,
   isBusy,
   onLockVault,
   onGoToVault,
+  onChangeMasterPassphrase,
+  onRotateRecoveryKey,
+  onRegisterPasskey,
+  onRemovePasskey,
+  onUpgradeV1ToV2,
   onExportBackup,
   onImportBackup,
 }: SecurityBackupViewProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  // V1 upgrade state
+  const [upgradePassphrase, setUpgradePassphrase] = useState('');
+  const [upgradeHint, setUpgradeHint] = useState('');
+
+  // Change passphrase / hint state
+  const [curPassForChange, setCurPassForChange] = useState('');
+  const [newPassphrase, setNewPassphrase] = useState('');
+  const [confirmNewPassphrase, setConfirmNewPassphrase] = useState('');
+  const [newHint, setNewHint] = useState(vaultMeta?.version === 2 ? vaultMeta.passphraseHint : '');
+
+  // Rotate recovery key state
+  const [curPassForRotate, setCurPassForRotate] = useState('');
+  const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string | null>(null);
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
+
+  // Passkey registration state
+  const [passkeyLabel, setPasskeyLabel] = useState('');
+  const [passkeyPassphrase, setPasskeyPassphrase] = useState('');
+
+  // Encrypted backup import state
   const [pendingBackupData, setPendingBackupData] = useState<unknown>(null);
   const [backupPassphrase, setBackupPassphrase] = useState('');
-  const [backupError, setBackupError] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const backupPassId = useId();
+  const curHost = typeof window !== 'undefined' ? window.location.hostname : '';
   const isUnlocked = vaultStatus === 'unlocked';
+  const webAuthnAvailable = isWebAuthnSupported();
+  const newPassStrength = evaluatePassphraseStrength(newPassphrase);
+
+  const upgradePassId = useId();
+  const upgradeHintId = useId();
+  const curPassChangeId = useId();
+  const newPassId = useId();
+  const confirmNewPassId = useId();
+  const newHintId = useId();
+  const rotatePassId = useId();
+  const passkeyLabelId = useId();
+  const passkeyPassId = useId();
+  const backupPassId = useId();
+
+  const displayedError = localError ?? error;
+
+  const downloadRecoveryKeyFile = (keyText: string): void => {
+    const content = [
+      'Very Safe Web - Emergency Recovery Key',
+      `Created: ${new Date().toISOString()}`,
+      '',
+      `Recovery Key: ${keyText}`,
+      '',
+      'Store this file somewhere safe offline. Anyone with this key and your Google account',
+      'can reset your Master Passphrase and decrypt your vault.',
+      '',
+    ].join('\n');
+
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `very-safe-web-recovery-key-${new Date().toISOString().slice(0, 10)}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const copyRecoveryKey = async (keyText: string): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(keyText);
+      setRecoveryCopied(true);
+      window.setTimeout(() => setRecoveryCopied(false), 2500);
+    } catch {
+      setLocalError('Clipboard access was blocked. Copy the Recovery Key manually or download it.');
+    }
+  };
+
+  const handleUpgradeSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    setLocalError(null);
+    setStatusMessage(null);
+
+    const key = await onUpgradeV1ToV2(upgradePassphrase, upgradeHint);
+    if (key) {
+      setUpgradePassphrase('');
+      setUpgradeHint('');
+      setGeneratedRecoveryKey(key);
+      setStatusMessage('Vault upgraded to v2. Save your new Emergency Recovery Key below.');
+    }
+  };
+
+  const handleChangePassphraseSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    setLocalError(null);
+    setStatusMessage(null);
+
+    if (newPassphrase.length < MIN_PASSPHRASE_LENGTH) {
+      setLocalError(`New Master Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
+      return;
+    }
+    if (newPassphrase !== confirmNewPassphrase) {
+      setLocalError('New passphrases do not match.');
+      return;
+    }
+
+    const ok = await onChangeMasterPassphrase(curPassForChange, newPassphrase, newHint);
+    if (ok) {
+      setCurPassForChange('');
+      setNewPassphrase('');
+      setConfirmNewPassphrase('');
+      setStatusMessage('Master Passphrase and hint updated.');
+    }
+  };
+
+  const handleRotateRecoverySubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    setLocalError(null);
+    setStatusMessage(null);
+
+    const newKey = await onRotateRecoveryKey(curPassForRotate);
+    if (newKey) {
+      setCurPassForRotate('');
+      setGeneratedRecoveryKey(newKey);
+      setStatusMessage('Generated a new Emergency Recovery Key. Any previous key is now invalid.');
+    }
+  };
+
+  const handleRegisterPasskeySubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    setLocalError(null);
+    setStatusMessage(null);
+
+    const ok = await onRegisterPasskey(passkeyPassphrase, passkeyLabel || 'This Device');
+    if (ok) {
+      setPasskeyLabel('');
+      setPasskeyPassphrase('');
+      setStatusMessage('Passkey registered for biometric vault unlock.');
+    }
+  };
 
   const handleExport = (): void => {
-    setBackupError(null);
+    setLocalError(null);
     const backup = onExportBackup();
     if (!backup) return;
 
@@ -52,7 +215,7 @@ export function SecurityBackupView({
     event.target.value = '';
     if (!file) return;
 
-    setBackupError(null);
+    setLocalError(null);
     setStatusMessage(null);
     setPendingBackupData(null);
     setBackupPassphrase('');
@@ -63,16 +226,16 @@ export function SecurityBackupView({
       const result = await onImportBackup(parsed);
       if (result.needsPassphrase) {
         setPendingBackupData(parsed);
-        if (result.error) setBackupError(result.error);
+        if (result.error) setLocalError(result.error);
         return;
       }
       if (result.error) {
-        setBackupError(result.error);
+        setLocalError(result.error);
         return;
       }
       setStatusMessage(`Imported ${result.imported} encrypted account(s) into your vault.`);
     } catch {
-      setBackupError('Could not read that file. Choose a valid JSON backup.');
+      setLocalError('Could not read that file. Choose a valid JSON backup.');
     }
   };
 
@@ -80,10 +243,10 @@ export function SecurityBackupView({
     event.preventDefault();
     if (!pendingBackupData) return;
 
-    setBackupError(null);
+    setLocalError(null);
     const result = await onImportBackup(pendingBackupData, backupPassphrase);
     if (result.error) {
-      setBackupError(result.error);
+      setLocalError(result.error);
       return;
     }
 
@@ -99,9 +262,71 @@ export function SecurityBackupView({
           Backup &amp; Security
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Manage your zero-knowledge encryption session and offline encrypted backups.
+          Manage your Master Passphrase, Emergency Recovery Key, Passkeys, and offline backups.
         </p>
       </div>
+
+      {displayedError ? (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {displayedError}
+        </div>
+      ) : null}
+
+      {statusMessage ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+        >
+          <span>{statusMessage}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMessage(null)}
+            className="text-xs font-medium text-emerald-900 underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {generatedRecoveryKey ? (
+        <section
+          aria-labelledby="new-recovery-heading"
+          className="rounded-2xl border border-amber-200 bg-amber-50/70 p-6"
+        >
+          <h2 id="new-recovery-heading" className="text-base font-semibold text-slate-900">
+            Save your new Emergency Recovery Key
+          </h2>
+          <p className="mt-1 text-xs leading-5 text-slate-600">
+            Store this offline right away. Once dismissed, it will not be shown again.
+          </p>
+          <p className="mt-3 rounded-xl border border-amber-200 bg-white px-4 py-3 font-mono text-sm font-semibold break-all text-slate-900 select-all">
+            {generatedRecoveryKey}
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void copyRecoveryKey(generatedRecoveryKey)}
+              className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {recoveryCopied ? 'Copied' : 'Copy key'}
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadRecoveryKeyFile(generatedRecoveryKey)}
+              className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Download .txt
+            </button>
+            <button
+              type="button"
+              onClick={() => setGeneratedRecoveryKey(null)}
+              className="ml-auto inline-flex min-h-9 items-center rounded-lg bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800"
+            >
+              I&apos;ve saved it
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {/* Vault Encryption & Auto-Lock */}
       <section
@@ -110,7 +335,7 @@ export function SecurityBackupView({
       >
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h2 id="encryption-heading" className="text-base font-semibold text-slate-900">
                 Vault Protection
               </h2>
@@ -129,9 +354,14 @@ export function SecurityBackupView({
                 />
                 {isUnlocked ? 'Unlocked in memory' : 'Locked'}
               </span>
+              {vaultMeta ? (
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                  Vault v{vaultMeta.version}
+                </span>
+              ) : null}
             </div>
             <p className="mt-1.5 text-sm leading-6 text-slate-500">
-              Your accounts are encrypted locally with <span className="font-medium text-slate-700">AES-256-GCM</span> using a key derived via <span className="font-medium text-slate-700">PBKDF2-SHA256</span> (600,000 iterations). Keys stay in memory and auto-lock after 10 minutes of inactivity.
+              Accounts are encrypted locally with <span className="font-medium text-slate-700">AES-256-GCM</span> using <span className="font-medium text-slate-700">PBKDF2-SHA256</span> (600,000 iterations) and auto-lock after 10 minutes of inactivity.
             </p>
           </div>
 
@@ -139,7 +369,7 @@ export function SecurityBackupView({
             <button
               type="button"
               onClick={onLockVault}
-              className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50"
             >
               Lock vault now
             </button>
@@ -147,13 +377,295 @@ export function SecurityBackupView({
             <button
               type="button"
               onClick={onGoToVault}
-              className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white shadow-2xs transition-colors hover:bg-slate-800"
             >
               {vaultStatus === 'needs-setup' ? 'Set up vault' : 'Unlock vault'}
             </button>
           )}
         </div>
       </section>
+
+      {/* Upgrade v1 Vault to v2 */}
+      {isUnlocked && vaultMeta?.version === 1 ? (
+        <section
+          aria-labelledby="upgrade-v2-heading"
+          className="rounded-2xl border border-amber-200 bg-white p-6 shadow-2xs"
+        >
+          <h2 id="upgrade-v2-heading" className="text-base font-semibold text-slate-900">
+            Upgrade to Vault v2 (Recovery Key &amp; Passkeys)
+          </h2>
+          <p className="mt-1 text-sm leading-6 text-slate-500">
+            Your vault uses v1 encryption. Upgrading re-wraps your entries with a 256-bit vault key
+            and enables an Emergency Recovery Key, Passkey biometric unlock, and a Passphrase Hint.
+          </p>
+
+          <form onSubmit={(event) => void handleUpgradeSubmit(event)} className="mt-4 space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor={upgradePassId} className="block text-sm font-medium text-slate-700">
+                  Confirm Current Passphrase
+                </label>
+                <input
+                  id={upgradePassId}
+                  type="password"
+                  required
+                  value={upgradePassphrase}
+                  onChange={(event) => setUpgradePassphrase(event.target.value)}
+                  className="mt-1.5 block min-h-10 w-full rounded-xl border border-slate-300 px-3.5 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor={upgradeHintId} className="block text-sm font-medium text-slate-700">
+                  Passphrase Hint <span className="font-normal text-slate-400">(optional)</span>
+                </label>
+                <input
+                  id={upgradeHintId}
+                  type="text"
+                  maxLength={MAX_PASSPHRASE_HINT_LENGTH}
+                  value={upgradeHint}
+                  onChange={(event) => setUpgradeHint(event.target.value)}
+                  placeholder="Optional memory cue"
+                  className="mt-1.5 block min-h-10 w-full rounded-xl border border-slate-300 px-3.5 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+            >
+              {isBusy ? 'Upgrading vault…' : 'Upgrade to Vault v2'}
+            </button>
+          </form>
+        </section>
+      ) : null}
+
+      {/* Passkey Unlock (WebAuthn PRF) */}
+      {vaultMeta?.version === 2 ? (
+        <section
+          aria-labelledby="passkeys-heading"
+          className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs"
+        >
+          <h2 id="passkeys-heading" className="text-base font-semibold text-slate-900">
+            Passkey Biometric Unlock
+          </h2>
+          <p className="mt-1 text-sm leading-6 text-slate-500">
+            Register a passkey (Face ID, Touch ID, Windows Hello) using WebAuthn PRF to unlock your
+            vault without typing your Master Passphrase. Passkeys are bound to{' '}
+            <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs">{curHost}</code>.
+          </p>
+
+          {passkeys.length > 0 ? (
+            <ul className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-200">
+              {passkeys.map((pk) => {
+                const isThisDomain = pk.rpId === curHost;
+                return (
+                  <li
+                    key={pk.id}
+                    className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-medium text-slate-900">
+                          {pk.label}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            isThisDomain
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {isThisDomain ? 'Active on this domain' : pk.rpId}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400">Added {formatDate(pk.createdAt)}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onRemovePasskey(pk.id)}
+                      className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="mt-3 text-xs text-slate-400">No passkeys registered yet.</p>
+          )}
+
+          {!isUnlocked ? (
+            <p className="mt-4 text-xs text-slate-500">
+              Unlock your vault to register a new passkey.
+            </p>
+          ) : !webAuthnAvailable ? (
+            <p className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+              Passkeys require a secure context (HTTPS or localhost) and a WebAuthn-capable browser.
+            </p>
+          ) : (
+            <form
+              onSubmit={(event) => void handleRegisterPasskeySubmit(event)}
+              className="mt-4 space-y-3 border-t border-slate-100 pt-4"
+            >
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor={passkeyLabelId} className="block text-xs font-medium text-slate-700">
+                    Device / Passkey Label
+                  </label>
+                  <input
+                    id={passkeyLabelId}
+                    type="text"
+                    maxLength={80}
+                    value={passkeyLabel}
+                    onChange={(event) => setPasskeyLabel(event.target.value)}
+                    placeholder="e.g., MacBook Touch ID, Phone"
+                    className="mt-1 block min-h-10 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor={passkeyPassId} className="block text-xs font-medium text-slate-700">
+                    Confirm Master Passphrase
+                  </label>
+                  <input
+                    id={passkeyPassId}
+                    type="password"
+                    required
+                    value={passkeyPassphrase}
+                    onChange={(event) => setPasskeyPassphrase(event.target.value)}
+                    placeholder="Current Master Passphrase"
+                    className="mt-1 block min-h-10 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={isBusy}
+                className="inline-flex min-h-10 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 shadow-2xs hover:bg-slate-50 disabled:opacity-60"
+              >
+                {isBusy ? 'Waiting for device…' : 'Register Passkey on this device'}
+              </button>
+            </form>
+          )}
+        </section>
+      ) : null}
+
+      {/* Change Passphrase, Hint & Rotate Recovery Key */}
+      {isUnlocked && vaultMeta?.version === 2 ? (
+        <section
+          aria-labelledby="credentials-heading"
+          className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs"
+        >
+          <div>
+            <h2 id="credentials-heading" className="text-base font-semibold text-slate-900">
+              Master Passphrase, Hint &amp; Recovery Key
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Update your Master Passphrase or memory hint, or rotate your Emergency Recovery Key.
+            </p>
+          </div>
+
+          <form
+            onSubmit={(event) => void handleChangePassphraseSubmit(event)}
+            className="space-y-4 border-b border-slate-100 pb-6"
+          >
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor={curPassChangeId} className="block text-xs font-medium text-slate-700">
+                  Current Master Passphrase
+                </label>
+                <input
+                  id={curPassChangeId}
+                  type="password"
+                  required
+                  value={curPassForChange}
+                  onChange={(event) => setCurPassForChange(event.target.value)}
+                  className="mt-1 block min-h-10 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor={newHintId} className="block text-xs font-medium text-slate-700">
+                  Passphrase Hint <span className="font-normal text-slate-400">(optional)</span>
+                </label>
+                <input
+                  id={newHintId}
+                  type="text"
+                  maxLength={MAX_PASSPHRASE_HINT_LENGTH}
+                  value={newHint}
+                  onChange={(event) => setNewHint(event.target.value)}
+                  placeholder="Optional memory cue"
+                  className="mt-1 block min-h-10 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor={newPassId} className="block text-xs font-medium text-slate-700">
+                  New Master Passphrase
+                </label>
+                <input
+                  id={newPassId}
+                  type="password"
+                  required
+                  minLength={MIN_PASSPHRASE_LENGTH}
+                  value={newPassphrase}
+                  onChange={(event) => setNewPassphrase(event.target.value)}
+                  className="mt-1 block min-h-10 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">{newPassStrength.label}</p>
+              </div>
+              <div>
+                <label htmlFor={confirmNewPassId} className="block text-xs font-medium text-slate-700">
+                  Confirm New Passphrase
+                </label>
+                <input
+                  id={confirmNewPassId}
+                  type="password"
+                  required
+                  minLength={MIN_PASSPHRASE_LENGTH}
+                  value={confirmNewPassphrase}
+                  onChange={(event) => setConfirmNewPassphrase(event.target.value)}
+                  className="mt-1 block min-h-10 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+            >
+              Update passphrase &amp; hint
+            </button>
+          </form>
+
+          <form
+            onSubmit={(event) => void handleRotateRecoverySubmit(event)}
+            className="flex flex-col gap-3 sm:flex-row sm:items-end"
+          >
+            <div className="flex-1">
+              <label htmlFor={rotatePassId} className="block text-xs font-medium text-slate-700">
+                Rotate Emergency Recovery Key (invalidates previous key)
+              </label>
+              <input
+                id={rotatePassId}
+                type="password"
+                required
+                value={curPassForRotate}
+                onChange={(event) => setCurPassForRotate(event.target.value)}
+                placeholder="Enter current Master Passphrase to rotate"
+                className="mt-1 block min-h-10 w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-slate-900 focus:outline-none sm:text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isBusy}
+              className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+            >
+              Generate new Recovery Key
+            </button>
+          </form>
+        </section>
+      ) : null}
 
       {/* Encrypted Backup Export / Import */}
       <section
@@ -171,28 +683,6 @@ export function SecurityBackupView({
         {!isUnlocked ? (
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             Unlock your vault first to export or import encrypted backups.
-          </div>
-        ) : null}
-
-        {backupError ? (
-          <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-            {backupError}
-          </div>
-        ) : null}
-
-        {statusMessage ? (
-          <div
-            role="status"
-            className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
-          >
-            <span>{statusMessage}</span>
-            <button
-              type="button"
-              onClick={() => setStatusMessage(null)}
-              className="text-xs font-medium text-emerald-900 underline"
-            >
-              Dismiss
-            </button>
           </div>
         ) : null}
 
@@ -229,7 +719,6 @@ export function SecurityBackupView({
                 onClick={() => {
                   setPendingBackupData(null);
                   setBackupPassphrase('');
-                  setBackupError(null);
                 }}
                 className="inline-flex min-h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100"
               >
@@ -244,21 +733,27 @@ export function SecurityBackupView({
             type="button"
             disabled={!isUnlocked || entryCount === 0}
             onClick={handleExport}
-            className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             Export encrypted backup
           </button>
 
+          <label className="sr-only" htmlFor="backup-file-upload">
+            Import backup file
+          </label>
           <button
             type="button"
             disabled={!isUnlocked || isBusy}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => {
+              const input = document.getElementById('backup-file-upload');
+              if (input instanceof HTMLInputElement) input.click();
+            }}
+            className="inline-flex min-h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             Import backup file
           </button>
           <input
-            ref={fileInputRef}
+            id="backup-file-upload"
             type="file"
             accept="application/json,.json"
             onChange={(event) => void handleFileSelected(event)}

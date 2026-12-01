@@ -10,9 +10,11 @@ import { AccountModal } from './AccountModal';
 interface VaultSectionProps {
   entries: DecryptedAccountEntry[];
   selectedCategory: 'All' | AccountCategory;
+  showV1UpgradeBanner?: boolean;
   error: string | null;
   isBusy: boolean;
   onResetCategory: () => void;
+  onOpenSecurity?: () => void;
   onAddEntry: (payload: AccountSecretPayload) => Promise<boolean>;
   onUpdateEntry: (id: string, payload: AccountSecretPayload) => Promise<boolean>;
   onDeleteEntry: (id: string) => Promise<boolean>;
@@ -23,9 +25,11 @@ const CLIPBOARD_CLEAR_MS = 30_000;
 export function VaultSection({
   entries,
   selectedCategory,
+  showV1UpgradeBanner = false,
   error,
   isBusy,
   onResetCategory,
+  onOpenSecurity,
   onAddEntry,
   onUpdateEntry,
   onDeleteEntry,
@@ -177,6 +181,22 @@ export function VaultSection({
           Add account
         </button>
       </div>
+
+      {showV1UpgradeBanner && onOpenSecurity ? (
+        <div className="flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs leading-5">
+            <span className="font-semibold">Upgrade recommended:</span> Upgrade to Vault v2 to
+            enable an Emergency Recovery Key, Passkey biometric unlock, and a Passphrase Hint.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSecurity}
+            className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 text-xs font-medium text-amber-900 hover:bg-amber-100"
+          >
+            Upgrade in Security
+          </button>
+        </div>
+      ) : null}
 
       {error ? (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">

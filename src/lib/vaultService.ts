@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   orderBy,
   query,
@@ -14,7 +15,12 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type { SessionUser } from '../types/auth';
-import type { EncryptedAccountRecord, VaultMeta } from '../types/vault';
+import type {
+  EncryptedAccountRecord,
+  NewPasskeyRecord,
+  PasskeyRecord,
+  VaultMeta,
+} from '../types/vault';
 import { db } from './firebase';
 
 export interface StoredAccountSnapshot {
@@ -39,20 +45,44 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+function isValidIterations(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 100_000 &&
+    value <= 2_000_000
+  );
+}
+
 export function isValidVaultMetaShape(value: unknown): value is VaultMeta {
   if (!isRecord(value)) return false;
-  return (
-    isNonEmptyString(value.salt) &&
-    isNonEmptyString(value.verifierIv) &&
-    isNonEmptyString(value.verifierCiphertext) &&
-    typeof value.iterations === 'number' &&
-    Number.isInteger(value.iterations) &&
-    value.iterations >= 100_000 &&
-    value.iterations <= 2_000_000 &&
-    typeof value.version === 'number' &&
-    Number.isInteger(value.version) &&
-    value.version >= 1
-  );
+
+  if (value.version === 1) {
+    return (
+      isNonEmptyString(value.salt) &&
+      isNonEmptyString(value.verifierIv) &&
+      isNonEmptyString(value.verifierCiphertext) &&
+      isValidIterations(value.iterations)
+    );
+  }
+
+  if (value.version === 2) {
+    return (
+      isNonEmptyString(value.passphraseSalt) &&
+      isNonEmptyString(value.passphraseIv) &&
+      isNonEmptyString(value.passphraseWrappedKey) &&
+      isValidIterations(value.iterations) &&
+      isNonEmptyString(value.recoverySalt) &&
+      isNonEmptyString(value.recoveryIv) &&
+      isNonEmptyString(value.recoveryWrappedKey) &&
+      isNonEmptyString(value.verifierIv) &&
+      isNonEmptyString(value.verifierCiphertext) &&
+      typeof value.passphraseHint === 'string' &&
+      value.passphraseHint.length <= 160
+    );
+  }
+
+  return false;
 }
 
 function toIsoString(value: unknown): string {
@@ -95,6 +125,65 @@ export async function saveVaultMeta(user: SessionUser, meta: VaultMeta): Promise
     },
     { merge: true },
   );
+}
+
+export async function fetchPasskeys(uid: string): Promise<PasskeyRecord[]> {
+  const firestore = getDb();
+  const q = query(collection(firestore, 'users', uid, 'passkeys'), orderBy('createdAt', 'desc'));
+  const snapshot = await getDocs(q);
+  const items: PasskeyRecord[] = [];
+
+  for (const docSnap of snapshot.docs) {
+    const raw = docSnap.data();
+    if (
+      isNonEmptyString(raw.credentialId) &&
+      isNonEmptyString(raw.label) &&
+      isNonEmptyString(raw.rpId) &&
+      isNonEmptyString(raw.prfSalt) &&
+      isNonEmptyString(raw.iv) &&
+      isNonEmptyString(raw.wrappedKey)
+    ) {
+      items.push({
+        id: docSnap.id,
+        credentialId: raw.credentialId,
+        label: raw.label,
+        rpId: raw.rpId,
+        prfSalt: raw.prfSalt,
+        iv: raw.iv,
+        wrappedKey: raw.wrappedKey,
+        createdAt: toIsoString(raw.createdAt),
+      });
+    }
+  }
+
+  return items;
+}
+
+export async function createPasskeyRecord(
+  uid: string,
+  record: NewPasskeyRecord,
+): Promise<PasskeyRecord> {
+  const firestore = getDb();
+  const ref = await addDoc(collection(firestore, 'users', uid, 'passkeys'), {
+    credentialId: record.credentialId,
+    label: record.label,
+    rpId: record.rpId,
+    prfSalt: record.prfSalt,
+    iv: record.iv,
+    wrappedKey: record.wrappedKey,
+    createdAt: serverTimestamp(),
+  });
+
+  return {
+    id: ref.id,
+    ...record,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export async function deletePasskeyRecord(uid: string, passkeyId: string): Promise<void> {
+  const firestore = getDb();
+  await deleteDoc(doc(firestore, 'users', uid, 'passkeys', passkeyId));
 }
 
 export function subscribeToEncryptedAccounts(
@@ -180,6 +269,26 @@ export async function batchCreateEncryptedAccounts(
         ciphertext: record.ciphertext,
         version: record.version,
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+}
+
+export async function batchUpdateEncryptedAccounts(
+  uid: string,
+  updates: Array<{ id: string; record: EncryptedAccountRecord }>,
+): Promise<void> {
+  const firestore = getDb();
+
+  for (let i = 0; i < updates.length; i += 450) {
+    const batch = writeBatch(firestore);
+    for (const item of updates.slice(i, i + 450)) {
+      batch.update(doc(firestore, 'users', uid, 'accounts', item.id), {
+        iv: item.record.iv,
+        ciphertext: item.record.ciphertext,
+        version: item.record.version,
         updatedAt: serverTimestamp(),
       });
     }

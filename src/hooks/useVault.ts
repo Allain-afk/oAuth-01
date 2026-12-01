@@ -1,16 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  changePassphraseForVault,
   createVaultSetup,
   decryptJson,
   encryptJson,
   MIN_PASSPHRASE_LENGTH,
+  recoverVaultWithRecoveryKey,
+  rotateRecoveryKeyForVault,
   unlockVaultKey,
+  unwrapVaultDekWithPassphrase,
   VAULT_VERSION,
 } from '../lib/crypto';
+import { createPasskeySlot, unlockVaultWithPasskeys } from '../lib/passkey';
 import {
   batchCreateEncryptedAccounts,
+  batchUpdateEncryptedAccounts,
   createEncryptedAccount,
+  createPasskeyRecord,
   deleteEncryptedAccount,
+  deletePasskeyRecord,
+  fetchPasskeys,
   fetchVaultMeta,
   isValidVaultMetaShape,
   saveVaultMeta,
@@ -26,6 +35,7 @@ import {
   type DecryptedAccountEntry,
   type EncryptedAccountRecord,
   type EncryptedVaultBackup,
+  type PasskeyRecord,
   type VaultMeta,
   type VaultStatus,
 } from '../types/vault';
@@ -66,6 +76,19 @@ function getErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+function isSameVaultMeta(a: VaultMeta, b: VaultMeta): boolean {
+  if (a.version === 1 && b.version === 1) {
+    return a.salt === b.salt && a.verifierCiphertext === b.verifierCiphertext;
+  }
+  if (a.version === 2 && b.version === 2) {
+    return (
+      a.passphraseSalt === b.passphraseSalt &&
+      a.verifierCiphertext === b.verifierCiphertext
+    );
+  }
+  return false;
+}
+
 export interface ImportBackupResult {
   imported: number;
   needsPassphrase?: boolean;
@@ -76,12 +99,34 @@ export interface UseVaultResult {
   status: VaultStatus;
   vaultMeta: VaultMeta | null;
   entries: DecryptedAccountEntry[];
+  passkeys: PasskeyRecord[];
+  currentDomainPasskeys: PasskeyRecord[];
+  pendingRecoveryKey: string | null;
   error: string | null;
   notice: string | null;
   isBusy: boolean;
   reloadVaultMeta: () => Promise<void>;
-  setupVault: (passphrase: string) => Promise<boolean>;
+  acknowledgeRecoveryKey: () => void;
+  setupVault: (passphrase: string, passphraseHint?: string) => Promise<boolean>;
   unlockVault: (passphrase: string) => Promise<boolean>;
+  unlockWithPasskey: () => Promise<boolean>;
+  recoverWithRecoveryKey: (
+    recoveryKey: string,
+    newPassphrase: string,
+    newHint?: string,
+  ) => Promise<boolean>;
+  changeMasterPassphrase: (
+    currentPassphrase: string,
+    newPassphrase: string,
+    newHint: string,
+  ) => Promise<boolean>;
+  rotateRecoveryKey: (currentPassphrase: string) => Promise<string | null>;
+  registerPasskey: (currentPassphrase: string, label: string) => Promise<boolean>;
+  removePasskey: (passkeyId: string) => Promise<boolean>;
+  upgradeV1VaultToV2: (
+    currentPassphrase: string,
+    passphraseHint?: string,
+  ) => Promise<string | null>;
   lockVault: (reason?: string) => void;
   addEntry: (payload: AccountSecretPayload) => Promise<boolean>;
   updateEntry: (id: string, payload: AccountSecretPayload) => Promise<boolean>;
@@ -99,6 +144,8 @@ export function useVault(user: SessionUser | null): UseVaultResult {
   const [vaultKey, setVaultKey] = useState<CryptoKey | null>(null);
   const [entries, setEntries] = useState<DecryptedAccountEntry[]>([]);
   const [encryptedRecords, setEncryptedRecords] = useState<EncryptedAccountRecord[]>([]);
+  const [passkeys, setPasskeys] = useState<PasskeyRecord[]>([]);
+  const [pendingRecoveryKey, setPendingRecoveryKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
@@ -106,11 +153,22 @@ export function useVault(user: SessionUser | null): UseVaultResult {
   const lastActivityRef = useRef<number>(Date.now());
   const activeUid = user?.id ?? null;
 
+  const currentDomainPasskeys = useMemo(() => {
+    if (typeof window === 'undefined') return [];
+    const host = window.location.hostname;
+    return passkeys.filter((item) => item.rpId === host);
+  }, [passkeys]);
+
+  const acknowledgeRecoveryKey = useCallback((): void => {
+    setPendingRecoveryKey(null);
+  }, []);
+
   const lockVault = useCallback(
     (reason?: string): void => {
       setVaultKey(null);
       setEntries([]);
       setEncryptedRecords([]);
+      setPendingRecoveryKey(null);
       setError(null);
       setNotice(reason ?? null);
       setStatus(vaultMeta ? 'locked' : 'needs-setup');
@@ -125,10 +183,16 @@ export function useVault(user: SessionUser | null): UseVaultResult {
     setVaultKey(null);
     setEntries([]);
     setEncryptedRecords([]);
+    setPasskeys([]);
+    setPendingRecoveryKey(null);
 
     try {
-      const meta = await fetchVaultMeta(uid);
+      const [meta, loadedPasskeys] = await Promise.all([
+        fetchVaultMeta(uid),
+        fetchPasskeys(uid).catch(() => [] as PasskeyRecord[]),
+      ]);
       setVaultMeta(meta);
+      setPasskeys(loadedPasskeys);
       setStatus(meta ? 'locked' : 'needs-setup');
     } catch (err) {
       setVaultMeta(null);
@@ -148,6 +212,8 @@ export function useVault(user: SessionUser | null): UseVaultResult {
       setVaultMeta(null);
       setEntries([]);
       setEncryptedRecords([]);
+      setPasskeys([]);
+      setPendingRecoveryKey(null);
       setError(null);
       setNotice(null);
       setStatus('loading');
@@ -193,7 +259,7 @@ export function useVault(user: SessionUser | null): UseVaultResult {
                   url: '',
                   category: 'Other' as const,
                   notes:
-                    'This entry could not be decrypted with the current Master Passphrase or its data is damaged.',
+                    'This entry could not be decrypted with the current vault key or its data is damaged.',
                   createdAt: snap.createdAt,
                   updatedAt: snap.updatedAt,
                   corrupted: true,
@@ -259,7 +325,7 @@ export function useVault(user: SessionUser | null): UseVaultResult {
   }, [status, vaultKey, lockVault]);
 
   const setupVault = useCallback(
-    async (passphrase: string): Promise<boolean> => {
+    async (passphrase: string, passphraseHint = ''): Promise<boolean> => {
       if (!user) return false;
       if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
         setError(`Master Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
@@ -271,11 +337,12 @@ export function useVault(user: SessionUser | null): UseVaultResult {
       setNotice(null);
 
       try {
-        const { key, meta } = await createVaultSetup(passphrase);
+        const { key, meta, recoveryKey } = await createVaultSetup(passphrase, passphraseHint);
         await saveVaultMeta(user, meta);
         lastActivityRef.current = Date.now();
         setVaultMeta(meta);
         setVaultKey(key);
+        setPendingRecoveryKey(recoveryKey);
         setStatus('unlocked');
         return true;
       } catch (err) {
@@ -326,6 +393,269 @@ export function useVault(user: SessionUser | null): UseVaultResult {
       }
     },
     [vaultMeta],
+  );
+
+  const unlockWithPasskey = useCallback(async (): Promise<boolean> => {
+    if (!vaultMeta || vaultMeta.version !== 2) {
+      setError('Passkey unlock requires a Vault v2 setup.');
+      return false;
+    }
+
+    setIsBusy(true);
+    setError(null);
+
+    try {
+      const key = await unlockVaultWithPasskeys(passkeys, vaultMeta);
+      if (!key) {
+        setError('Passkey could not decrypt this vault. Use your Master Passphrase instead.');
+        return false;
+      }
+      lastActivityRef.current = Date.now();
+      setNotice(null);
+      setVaultKey(key);
+      setStatus('unlocked');
+      return true;
+    } catch (err) {
+      setError(getErrorMessage(err, 'Passkey unlock failed. Try your Master Passphrase.'));
+      return false;
+    } finally {
+      setIsBusy(false);
+    }
+  }, [vaultMeta, passkeys]);
+
+  const recoverWithRecoveryKey = useCallback(
+    async (recoveryKey: string, newPassphrase: string, newHint = ''): Promise<boolean> => {
+      if (!user || !vaultMeta || vaultMeta.version !== 2) {
+        setError('Recovery key unlock is only available on Vault v2.');
+        return false;
+      }
+      if (newPassphrase.length < MIN_PASSPHRASE_LENGTH) {
+        setError(`New Master Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
+        return false;
+      }
+
+      setIsBusy(true);
+      setError(null);
+
+      try {
+        const recovered = await recoverVaultWithRecoveryKey(
+          recoveryKey,
+          newPassphrase,
+          newHint,
+          vaultMeta,
+        );
+        if (!recovered) {
+          setError('Invalid Emergency Recovery Key. Check the characters and try again.');
+          return false;
+        }
+
+        await saveVaultMeta(user, recovered.meta);
+        lastActivityRef.current = Date.now();
+        setNotice(null);
+        setVaultMeta(recovered.meta);
+        setVaultKey(recovered.key);
+        setStatus('unlocked');
+        return true;
+      } catch (err) {
+        setError(getErrorMessage(err, 'Could not reset Master Passphrase. Please try again.'));
+        return false;
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [user, vaultMeta],
+  );
+
+  const changeMasterPassphrase = useCallback(
+    async (
+      currentPassphrase: string,
+      newPassphrase: string,
+      newHint: string,
+    ): Promise<boolean> => {
+      if (!user || !vaultMeta || vaultMeta.version !== 2) {
+        setError('Master Passphrase changes require a Vault v2 setup.');
+        return false;
+      }
+      if (newPassphrase.length < MIN_PASSPHRASE_LENGTH) {
+        setError(`New Master Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
+        return false;
+      }
+
+      setIsBusy(true);
+      setError(null);
+
+      try {
+        const updated = await changePassphraseForVault(
+          currentPassphrase,
+          newPassphrase,
+          newHint,
+          vaultMeta,
+        );
+        if (!updated) {
+          setError('Current Master Passphrase is incorrect.');
+          return false;
+        }
+
+        await saveVaultMeta(user, updated.meta);
+        lastActivityRef.current = Date.now();
+        setVaultMeta(updated.meta);
+        setVaultKey(updated.key);
+        return true;
+      } catch (err) {
+        setError(getErrorMessage(err, 'Could not update Master Passphrase.'));
+        return false;
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [user, vaultMeta],
+  );
+
+  const rotateRecoveryKey = useCallback(
+    async (currentPassphrase: string): Promise<string | null> => {
+      if (!user || !vaultMeta || vaultMeta.version !== 2) {
+        setError('Recovery key rotation requires a Vault v2 setup.');
+        return null;
+      }
+
+      setIsBusy(true);
+      setError(null);
+
+      try {
+        const rotated = await rotateRecoveryKeyForVault(currentPassphrase, vaultMeta);
+        if (!rotated) {
+          setError('Current Master Passphrase is incorrect.');
+          return null;
+        }
+
+        await saveVaultMeta(user, rotated.meta);
+        lastActivityRef.current = Date.now();
+        setVaultMeta(rotated.meta);
+        return rotated.recoveryKey;
+      } catch (err) {
+        setError(getErrorMessage(err, 'Could not rotate Emergency Recovery Key.'));
+        return null;
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [user, vaultMeta],
+  );
+
+  const registerPasskey = useCallback(
+    async (currentPassphrase: string, label: string): Promise<boolean> => {
+      if (!user || !vaultMeta || vaultMeta.version !== 2) {
+        setError('Passkeys require a Vault v2 setup.');
+        return false;
+      }
+
+      setIsBusy(true);
+      setError(null);
+
+      let rawDek: Uint8Array<ArrayBuffer> | null = null;
+      try {
+        rawDek = await unwrapVaultDekWithPassphrase(currentPassphrase, vaultMeta);
+        if (!rawDek) {
+          setError('Master Passphrase is incorrect.');
+          return false;
+        }
+
+        const slot = await createPasskeySlot(user, label, rawDek);
+        const saved = await createPasskeyRecord(user.id, slot);
+        lastActivityRef.current = Date.now();
+        setPasskeys((prev) => [saved, ...prev]);
+        return true;
+      } catch (err) {
+        setError(getErrorMessage(err, 'Could not register passkey.'));
+        return false;
+      } finally {
+        rawDek?.fill(0);
+        setIsBusy(false);
+      }
+    },
+    [user, vaultMeta],
+  );
+
+  const removePasskey = useCallback(
+    async (passkeyId: string): Promise<boolean> => {
+      if (!activeUid) return false;
+
+      setIsBusy(true);
+      setError(null);
+      try {
+        await deletePasskeyRecord(activeUid, passkeyId);
+        setPasskeys((prev) => prev.filter((item) => item.id !== passkeyId));
+        return true;
+      } catch (err) {
+        setError(getErrorMessage(err, 'Could not remove passkey.'));
+        return false;
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [activeUid],
+  );
+
+  const upgradeV1VaultToV2 = useCallback(
+    async (currentPassphrase: string, passphraseHint = ''): Promise<string | null> => {
+      if (!user || !vaultMeta || vaultMeta.version !== 1 || !vaultKey) {
+        setError('Vault upgrade is only needed for Vault v1 accounts.');
+        return null;
+      }
+
+      setIsBusy(true);
+      setError(null);
+
+      try {
+        const verified = await unlockVaultKey(currentPassphrase, vaultMeta);
+        if (!verified) {
+          setError('Current Master Passphrase is incorrect.');
+          return null;
+        }
+
+        const { key: newKey, meta: newMeta, recoveryKey } = await createVaultSetup(
+          currentPassphrase,
+          passphraseHint,
+        );
+
+        const updates: Array<{ id: string; record: EncryptedAccountRecord }> = [];
+        for (const entry of entries) {
+          if (entry.corrupted) continue;
+          const encrypted = await encryptJson(newKey, {
+            service: entry.service,
+            username: entry.username,
+            password: entry.password,
+            url: entry.url,
+            category: entry.category,
+            notes: entry.notes,
+          });
+          updates.push({
+            id: entry.id,
+            record: {
+              iv: encrypted.iv,
+              ciphertext: encrypted.ciphertext,
+              version: VAULT_VERSION,
+            },
+          });
+        }
+
+        if (updates.length > 0) {
+          await batchUpdateEncryptedAccounts(user.id, updates);
+        }
+
+        await saveVaultMeta(user, newMeta);
+        lastActivityRef.current = Date.now();
+        setVaultMeta(newMeta);
+        setVaultKey(newKey);
+        return recoveryKey;
+      } catch (err) {
+        setError(getErrorMessage(err, 'Could not upgrade vault to v2.'));
+        return null;
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [user, vaultMeta, vaultKey, entries],
   );
 
   const addEntry = useCallback(
@@ -402,7 +732,7 @@ export function useVault(user: SessionUser | null): UseVaultResult {
     if (!vaultMeta || status !== 'unlocked') return null;
     return {
       format: 'very-safe-web-backup',
-      version: 1,
+      version: vaultMeta.version,
       exportedAt: new Date().toISOString(),
       vaultMeta,
       entries: encryptedRecords,
@@ -418,7 +748,7 @@ export function useVault(user: SessionUser | null): UseVaultResult {
       if (
         !isRecord(rawBackup) ||
         rawBackup.format !== 'very-safe-web-backup' ||
-        rawBackup.version !== 1 ||
+        (rawBackup.version !== 1 && rawBackup.version !== 2) ||
         !isValidVaultMetaShape(rawBackup.vaultMeta) ||
         !Array.isArray(rawBackup.entries)
       ) {
@@ -450,10 +780,7 @@ export function useVault(user: SessionUser | null): UseVaultResult {
         return { imported: 0, error: 'This backup file contains zero account entries.' };
       }
 
-      const matchesCurrentVault =
-        backupMeta.salt === vaultMeta.salt &&
-        backupMeta.verifierCiphertext === vaultMeta.verifierCiphertext;
-
+      const matchesCurrentVault = isSameVaultMeta(backupMeta, vaultMeta);
       let sourceKey: CryptoKey | null = null;
 
       if (matchesCurrentVault && !backupPassphrase) {
@@ -507,12 +834,23 @@ export function useVault(user: SessionUser | null): UseVaultResult {
     status,
     vaultMeta,
     entries,
+    passkeys,
+    currentDomainPasskeys,
+    pendingRecoveryKey,
     error,
     notice,
     isBusy,
     reloadVaultMeta,
+    acknowledgeRecoveryKey,
     setupVault,
     unlockVault,
+    unlockWithPasskey,
+    recoverWithRecoveryKey,
+    changeMasterPassphrase,
+    rotateRecoveryKey,
+    registerPasskey,
+    removePasskey,
+    upgradeV1VaultToV2,
     lockVault,
     addEntry,
     updateEntry,

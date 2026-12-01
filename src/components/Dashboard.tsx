@@ -126,6 +126,8 @@ export function Dashboard() {
     />
   );
 
+  const showVaultGate = vault.status !== 'unlocked' || vault.pendingRecoveryKey !== null;
+
   return (
     <div className="flex min-h-dvh bg-slate-50">
       {/* Persistent Desktop Sidebar */}
@@ -195,35 +197,51 @@ export function Dashboard() {
 
         <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
           {activeView === 'vault' ? (
-            vault.status === 'unlocked' ? (
-              <VaultSection
-                entries={vault.entries}
-                selectedCategory={selectedCategory}
-                error={vault.error}
-                isBusy={vault.isBusy}
-                onResetCategory={() => setSelectedCategory('All')}
-                onAddEntry={vault.addEntry}
-                onUpdateEntry={vault.updateEntry}
-                onDeleteEntry={vault.deleteEntry}
-              />
-            ) : (
+            showVaultGate ? (
               <VaultGate
                 status={vault.status}
+                vaultMeta={vault.vaultMeta}
+                pendingRecoveryKey={vault.pendingRecoveryKey}
+                hasPasskeyOnCurrentDomain={vault.currentDomainPasskeys.length > 0}
                 error={vault.error}
                 notice={vault.notice}
                 isBusy={vault.isBusy}
                 onRetry={vault.reloadVaultMeta}
+                onAcknowledgeRecoveryKey={vault.acknowledgeRecoveryKey}
                 onSetup={vault.setupVault}
                 onUnlock={vault.unlockVault}
+                onUnlockWithPasskey={vault.unlockWithPasskey}
+                onRecoverWithRecoveryKey={vault.recoverWithRecoveryKey}
+              />
+            ) : (
+              <VaultSection
+                entries={vault.entries}
+                selectedCategory={selectedCategory}
+                showV1UpgradeBanner={vault.vaultMeta?.version === 1}
+                error={vault.error}
+                isBusy={vault.isBusy}
+                onResetCategory={() => setSelectedCategory('All')}
+                onOpenSecurity={() => handleSelectView('security')}
+                onAddEntry={vault.addEntry}
+                onUpdateEntry={vault.updateEntry}
+                onDeleteEntry={vault.deleteEntry}
               />
             )
           ) : activeView === 'security' ? (
             <SecurityBackupView
               vaultStatus={vault.status}
+              vaultMeta={vault.vaultMeta}
+              passkeys={vault.passkeys}
               entryCount={vault.entries.length}
+              error={vault.error}
               isBusy={vault.isBusy}
               onLockVault={handleLockVault}
               onGoToVault={() => handleSelectView('vault')}
+              onChangeMasterPassphrase={vault.changeMasterPassphrase}
+              onRotateRecoveryKey={vault.rotateRecoveryKey}
+              onRegisterPasskey={vault.registerPasskey}
+              onRemovePasskey={vault.removePasskey}
+              onUpgradeV1ToV2={vault.upgradeV1VaultToV2}
               onExportBackup={vault.exportEncryptedBackup}
               onImportBackup={vault.importEncryptedBackup}
             />
@@ -257,9 +275,9 @@ export function Dashboard() {
           Delete your account data?
         </h1>
         <p id={deleteDescId} className="mt-2 text-sm leading-6 text-slate-500">
-          This app will permanently delete your Firebase user record and any saved vault entries,
-          then sign you out. Your Google Account and everything Google holds are not touched. This
-          cannot be undone.
+          This app will permanently delete your Firebase user record, passkey slots, and any saved
+          vault entries, then sign you out. Your Google Account and everything Google holds are not
+          touched. This cannot be undone.
         </p>
         {sessionError ? (
           <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">

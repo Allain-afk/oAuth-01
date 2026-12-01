@@ -116,14 +116,17 @@ async function deleteFirestoreUserData(uid: string): Promise<void> {
   if (!db) return;
 
   try {
-    const accountsSnapshot = await getDocs(collection(db, 'users', uid, 'accounts'));
-    const docsToDelete = [...accountsSnapshot.docs];
+    const [accountsSnapshot, passkeysSnapshot] = await Promise.all([
+      getDocs(collection(db, 'users', uid, 'accounts')),
+      getDocs(collection(db, 'users', uid, 'passkeys')),
+    ]);
+    const docsToDelete = [...accountsSnapshot.docs, ...passkeysSnapshot.docs];
 
     // Commit deletes in batches of 450 to stay safely below Firestore's 500-op limit.
     for (let i = 0; i < docsToDelete.length; i += 450) {
       const batch = writeBatch(db);
-      for (const accountDoc of docsToDelete.slice(i, i + 450)) {
-        batch.delete(accountDoc.ref);
+      for (const itemDoc of docsToDelete.slice(i, i + 450)) {
+        batch.delete(itemDoc.ref);
       }
       await batch.commit();
     }

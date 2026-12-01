@@ -9,13 +9,42 @@ export const ACCOUNT_CATEGORIES = [
 
 export type AccountCategory = (typeof ACCOUNT_CATEGORIES)[number];
 
-export interface VaultMeta {
+export interface VaultMetaV1 {
+  version: 1;
   salt: string;
   verifierIv: string;
   verifierCiphertext: string;
   iterations: number;
-  version: number;
 }
+
+export interface VaultMetaV2 {
+  version: 2;
+  passphraseSalt: string;
+  passphraseIv: string;
+  passphraseWrappedKey: string;
+  iterations: number;
+  recoverySalt: string;
+  recoveryIv: string;
+  recoveryWrappedKey: string;
+  verifierIv: string;
+  verifierCiphertext: string;
+  passphraseHint: string;
+}
+
+export type VaultMeta = VaultMetaV1 | VaultMetaV2;
+
+export interface PasskeyRecord {
+  id: string;
+  credentialId: string;
+  label: string;
+  rpId: string;
+  prfSalt: string;
+  iv: string;
+  wrappedKey: string;
+  createdAt: string;
+}
+
+export type NewPasskeyRecord = Omit<PasskeyRecord, 'id' | 'createdAt'>;
 
 export interface AccountSecretPayload {
   service: string;
@@ -41,7 +70,7 @@ export interface DecryptedAccountEntry extends AccountSecretPayload {
 
 export interface EncryptedVaultBackup {
   format: 'very-safe-web-backup';
-  version: 1;
+  version: 1 | 2;
   exportedAt: string;
   vaultMeta: VaultMeta;
   entries: EncryptedAccountRecord[];

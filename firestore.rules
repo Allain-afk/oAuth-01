@@ -9,15 +9,39 @@ rules_version = '2';
 // Collection: users
 // Document ID: {userId} (Firebase Auth UID)
 // Fields:
-//   - email: string (required, <= 320 chars) - User's email address
-//   - name: string (required, <= 200 chars) - User's display name
-//   - lastSignInAt: timestamp (required) - Server timestamp of last sign-in
+//   - email: string (required, 0..320 chars) - User's email address
+//   - name: string (required, 0..200 chars) - User's display name
+//   - lastSignInAt: timestamp (required) - Timestamp of last sign-in
 //   - vaultMeta: map (optional) - Client-side vault key derivation & verifier metadata
-//       - salt: string (required, 1..128 chars) - Base64 PBKDF2 salt
-//       - verifierIv: string (required, 1..64 chars) - Base64 AES-GCM IV for verifier
-//       - verifierCiphertext: string (required, 1..512 chars) - Base64 encrypted verifier payload
-//       - iterations: int (required, 100000..2000000) - PBKDF2 iteration count
-//       - version: int (required, >= 1) - Vault metadata schema version
+//       Version 1 (meta.version == 1):
+//         - salt: string (required, 1..128 chars) - Base64 PBKDF2 salt
+//         - verifierIv: string (required, 1..64 chars) - Base64 AES-GCM IV for verifier
+//         - verifierCiphertext: string (required, 1..512 chars) - Base64 encrypted verifier payload
+//         - iterations: int (required, 100000..2000000) - PBKDF2 iteration count
+//         - version: int (required, == 1) - Vault metadata schema version
+//       Version 2 (meta.version == 2, Wrapped DEK + Emergency Recovery + Hint):
+//         - version: int (required, == 2) - Vault metadata schema version
+//         - passphraseSalt: string (required, 1..128 chars) - Base64 PBKDF2 salt for passphrase KEK
+//         - passphraseIv: string (required, 1..64 chars) - Base64 AES-GCM IV for passphrase-wrapped DEK
+//         - passphraseWrappedKey: string (required, 1..256 chars) - Base64 passphrase-wrapped DEK
+//         - iterations: int (required, 100000..2000000) - PBKDF2 iteration count
+//         - recoverySalt: string (required, 1..128 chars) - Base64 PBKDF2 salt for recovery KEK
+//         - recoveryIv: string (required, 1..64 chars) - Base64 AES-GCM IV for recovery-wrapped DEK
+//         - recoveryWrappedKey: string (required, 1..256 chars) - Base64 recovery-wrapped DEK
+//         - verifierIv: string (required, 1..64 chars) - Base64 AES-GCM IV for DEK verifier
+//         - verifierCiphertext: string (required, 1..512 chars) - Base64 encrypted verifier payload
+//         - passphraseHint: string (required, 0..160 chars) - Optional plaintext passphrase hint
+//
+// Subcollection: users/{userId}/passkeys
+// Document ID: {passkeyId} (immutable once created; delete and re-register to change)
+// Fields:
+//   - credentialId: string (required, 1..512 chars) - Base64URL WebAuthn credential ID
+//   - label: string (required, 1..80 chars) - User-facing passkey label
+//   - rpId: string (required, 1..255 chars) - WebAuthn Relying Party ID
+//   - prfSalt: string (required, 1..128 chars) - Base64 WebAuthn PRF salt
+//   - iv: string (required, 1..64 chars) - Base64 AES-GCM IV for passkey-wrapped DEK
+//   - wrappedKey: string (required, 1..256 chars) - Base64 PRF-wrapped DEK
+//   - createdAt: timestamp (required) - Creation timestamp
 //
 // Subcollection: users/{userId}/accounts
 // Document ID: {accountId}
@@ -92,8 +116,8 @@ service cloud.firestore {
     // Domain Validators
     // ===============================================================
 
-    // Validate the optional vaultMeta map on users/{userId}
-    function isValidVaultMeta(meta) {
+    // Validate Vault v1 metadata map
+    function isValidVaultMetaV1(meta) {
       let requiredKeys = ['salt', 'verifierIv', 'verifierCiphertext', 'iterations', 'version'];
       return meta is map &&
              meta.keys().hasOnly(requiredKeys) &&
@@ -105,7 +129,50 @@ service cloud.firestore {
              meta.iterations >= 100000 &&
              meta.iterations <= 2000000 &&
              meta.version is int &&
-             meta.version >= 1;
+             meta.version == 1;
+    }
+
+    // Validate Vault v2 metadata map (Wrapped DEK, Emergency Recovery Key, Passphrase Hint)
+    function isValidVaultMetaV2(meta) {
+      let requiredKeys = [
+        'version',
+        'passphraseSalt',
+        'passphraseIv',
+        'passphraseWrappedKey',
+        'iterations',
+        'recoverySalt',
+        'recoveryIv',
+        'recoveryWrappedKey',
+        'verifierIv',
+        'verifierCiphertext',
+        'passphraseHint'
+      ];
+      return meta is map &&
+             meta.keys().hasOnly(requiredKeys) &&
+             meta.keys().hasAll(requiredKeys) &&
+             meta.version is int &&
+             meta.version == 2 &&
+             validStringLength(meta.passphraseSalt, 1, 128) &&
+             validStringLength(meta.passphraseIv, 1, 64) &&
+             validStringLength(meta.passphraseWrappedKey, 1, 256) &&
+             meta.iterations is int &&
+             meta.iterations >= 100000 &&
+             meta.iterations <= 2000000 &&
+             validStringLength(meta.recoverySalt, 1, 128) &&
+             validStringLength(meta.recoveryIv, 1, 64) &&
+             validStringLength(meta.recoveryWrappedKey, 1, 256) &&
+             validStringLength(meta.verifierIv, 1, 64) &&
+             validStringLength(meta.verifierCiphertext, 1, 512) &&
+             validStringLength(meta.passphraseHint, 0, 160);
+    }
+
+    // Validate the optional vaultMeta map on users/{userId} (v1 or v2)
+    function isValidVaultMeta(meta) {
+      return meta is map &&
+             'version' in meta &&
+             meta.version is int &&
+             ((meta.version == 1 && isValidVaultMetaV1(meta)) ||
+              (meta.version == 2 && isValidVaultMetaV2(meta)));
     }
 
     // Validate users/{userId} document on create and update (supports partial merges)
@@ -118,6 +185,28 @@ service cloud.firestore {
              validStringLength(data.name, 0, 200) &&
              data.lastSignInAt is timestamp &&
              (!('vaultMeta' in data) || isValidVaultMeta(data.vaultMeta));
+    }
+
+    // Validate users/{userId}/passkeys/{passkeyId} document on create
+    function isValidPasskey(data) {
+      let requiredFields = [
+        'credentialId',
+        'label',
+        'rpId',
+        'prfSalt',
+        'iv',
+        'wrappedKey',
+        'createdAt'
+      ];
+      return data.keys().hasOnly(requiredFields) &&
+             data.keys().hasAll(requiredFields) &&
+             validStringLength(data.credentialId, 1, 512) &&
+             validStringLength(data.label, 1, 80) &&
+             validStringLength(data.rpId, 1, 255) &&
+             validStringLength(data.prfSalt, 1, 128) &&
+             validStringLength(data.iv, 1, 64) &&
+             validStringLength(data.wrappedKey, 1, 256) &&
+             data.createdAt is timestamp;
     }
 
     // Validate users/{userId}/accounts/{accountId} document on create and update
@@ -155,6 +244,13 @@ service cloud.firestore {
       // Verified owner can delete their user profile document
       allow delete: if isVerifiedOwner(userId);
 
+      // WebAuthn PRF passkey slots belonging to the verified owner (immutable once created)
+      match /passkeys/{passkeyId} {
+        allow read, delete: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId) && isValidPasskey(request.resource.data);
+        allow update: if false;
+      }
+
       // Encrypted account entries belonging to the verified owner
       match /accounts/{accountId} {
         allow read: if isVerifiedOwner(userId);
@@ -167,4 +263,4 @@ service cloud.firestore {
       }
     }
   }
-}
+} 
