@@ -1,0 +1,170 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Project: my-safe-web-7bf3e (Personal encrypted multi-device account vault)
+//
+// Collection: users
+// Document ID: {userId} (Firebase Auth UID)
+// Fields:
+//   - email: string (required, <= 320 chars) - User's email address
+//   - name: string (required, <= 200 chars) - User's display name
+//   - lastSignInAt: timestamp (required) - Server timestamp of last sign-in
+//   - vaultMeta: map (optional) - Client-side vault key derivation & verifier metadata
+//       - salt: string (required, 1..128 chars) - Base64 PBKDF2 salt
+//       - verifierIv: string (required, 1..64 chars) - Base64 AES-GCM IV for verifier
+//       - verifierCiphertext: string (required, 1..512 chars) - Base64 encrypted verifier payload
+//       - iterations: int (required, 100000..2000000) - PBKDF2 iteration count
+//       - version: int (required, >= 1) - Vault metadata schema version
+//
+// Subcollection: users/{userId}/accounts
+// Document ID: {accountId}
+// Fields:
+//   - iv: string (required, 1..64 chars) - Base64 AES-GCM initialization vector
+//   - ciphertext: string (required, 1..16384 chars) - Base64 encrypted account entry
+//   - version: int (required, >= 1) - Entry encryption schema version
+//   - createdAt: timestamp (required, immutable on update) - Creation timestamp
+//   - updatedAt: timestamp (required) - Last update timestamp
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if user owns the resource (for user-owned documents)
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if user is the document owner AND has a verified email
+    function isVerifiedOwner(userId) {
+      return isOwner(userId) &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true;
+    }
+
+    // Verify UID hasn't been tampered with on create (if a uid field exists)
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update (if a uid field exists)
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string length bounds
+    function validStringLength(value, minLen, maxLen) {
+      return value is string &&
+             value.size() >= minLen &&
+             value.size() <= maxLen;
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Validate the optional vaultMeta map on users/{userId}
+    function isValidVaultMeta(meta) {
+      let requiredKeys = ['salt', 'verifierIv', 'verifierCiphertext', 'iterations', 'version'];
+      return meta is map &&
+             meta.keys().hasOnly(requiredKeys) &&
+             meta.keys().hasAll(requiredKeys) &&
+             validStringLength(meta.salt, 1, 128) &&
+             validStringLength(meta.verifierIv, 1, 64) &&
+             validStringLength(meta.verifierCiphertext, 1, 512) &&
+             meta.iterations is int &&
+             meta.iterations >= 100000 &&
+             meta.iterations <= 2000000 &&
+             meta.version is int &&
+             meta.version >= 1;
+    }
+
+    // Validate users/{userId} document on create and update (supports partial merges)
+    function isValidUser(data) {
+      let allowedFields = ['email', 'name', 'lastSignInAt', 'vaultMeta'];
+      let requiredFields = ['email', 'name', 'lastSignInAt'];
+      return data.keys().hasOnly(allowedFields) &&
+             data.keys().hasAll(requiredFields) &&
+             validStringLength(data.email, 0, 320) &&
+             validStringLength(data.name, 0, 200) &&
+             data.lastSignInAt is timestamp &&
+             (!('vaultMeta' in data) || isValidVaultMeta(data.vaultMeta));
+    }
+
+    // Validate users/{userId}/accounts/{accountId} document on create and update
+    function isValidAccount(data) {
+      let requiredFields = ['iv', 'ciphertext', 'version', 'createdAt', 'updatedAt'];
+      return data.keys().hasOnly(requiredFields) &&
+             data.keys().hasAll(requiredFields) &&
+             validStringLength(data.iv, 1, 64) &&
+             validStringLength(data.ciphertext, 1, 16384) &&
+             data.version is int &&
+             data.version >= 1 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Security Rules
+    // ===============================================================
+
+    // Default deny all reads and writes
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // User profile & vault metadata document
+    match /users/{userId} {
+      // Owner with verified email can read their own profile; deny collection listing
+      allow get: if isVerifiedOwner(userId);
+      allow list: if false;
+
+      // Support both first sign-in (create) and subsequent merge updates
+      allow create: if isVerifiedOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isVerifiedOwner(userId) && isValidUser(request.resource.data);
+
+      // Verified owner can delete their user profile document
+      allow delete: if isVerifiedOwner(userId);
+
+      // Encrypted account entries belonging to the verified owner
+      match /accounts/{accountId} {
+        allow read: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId) && isValidAccount(request.resource.data);
+        allow update: if isVerifiedOwner(userId) &&
+                         isValidAccount(request.resource.data) &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         areImmutableFieldsUnchanged(['createdAt']);
+        allow delete: if isVerifiedOwner(userId);
+      }
+    }
+  }
+}

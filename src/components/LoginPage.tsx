@@ -1,15 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { GoogleLogin, type CredentialResponse } from '@react-oauth/google';
+import type { ReactNode } from 'react';
 import { useAuth } from '../hooks/useAuth';
-import { useGoogleIdentityReady } from '../hooks/useGoogleIdentityReady';
 import { BrandMark } from './BrandMark';
-
-const CANCELLED_MESSAGE = 'Sign-in was cancelled. You can try again whenever you are ready.';
 
 function Spinner() {
   return (
     <svg
-      className="size-4 animate-spin text-slate-400"
+      className="size-4 animate-spin text-slate-500"
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden="true"
@@ -20,6 +16,29 @@ function Spinner() {
         stroke="currentColor"
         strokeWidth="3"
         strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function GoogleIcon() {
+  return (
+    <svg className="size-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
       />
     </svg>
   );
@@ -49,118 +68,40 @@ function Alert({ children }: { children: ReactNode }) {
 }
 
 export function LoginPage() {
-  const { signIn, isConfigured, sessionError } = useAuth();
-  const googleStatus = useGoogleIdentityReady(isConfigured);
-  const [googleError, setGoogleError] = useState<string | null>(null);
-
-  const errorMessage = googleError ?? sessionError;
-
-  // Google Identity Services opens the account chooser in a popup and does not
-  // emit an error callback when the user simply closes it. The window loses
-  // focus while the popup is open and regains it on close, so use that signal to
-  // surface a cancellation message. A successful sign-in unmounts this page and
-  // clears the pending timer.
-  useEffect(() => {
-    if (googleStatus !== 'ready') return;
-
-    let popupWasOpened = false;
-    let timer: number | undefined;
-
-    const handleBlur = (): void => {
-      popupWasOpened = true;
-      setGoogleError(null);
-    };
-
-    const handleFocus = (): void => {
-      if (!popupWasOpened) return;
-      popupWasOpened = false;
-      timer = window.setTimeout(() => {
-        setGoogleError((current) => current ?? CANCELLED_MESSAGE);
-      }, 700);
-    };
-
-    window.addEventListener('blur', handleBlur);
-    window.addEventListener('focus', handleFocus);
-    return () => {
-      window.removeEventListener('blur', handleBlur);
-      window.removeEventListener('focus', handleFocus);
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [googleStatus]);
-
-  const handleSuccess = (response: CredentialResponse): void => {
-    setGoogleError(null);
-    if (!response.credential) {
-      setGoogleError('Google did not return an ID token. Please try again.');
-      return;
-    }
-    // Validates the credential, stores the session and swaps in the dashboard.
-    signIn(response.credential);
-  };
-
-  const handleError = (): void => {
-    setGoogleError(
-      'Google sign-in failed. This usually means the pop-up was blocked or this account is not allowed to use the app yet. Please try again.',
-    );
-  };
+  const { signIn, isConfigured, missingEnvVars, isSigningIn, sessionError } = useAuth();
 
   let body: ReactNode;
 
   if (!isConfigured) {
     body = (
-      <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-left text-sm leading-6 text-amber-900">
-        <p className="font-medium">Google sign-in is not configured</p>
+      <div className="w-full rounded-xl border border-amber-200 bg-amber-50 p-4 text-left text-sm leading-6 text-amber-900">
+        <p className="font-medium">Firebase configuration is missing</p>
         <p className="mt-1">
-          Set{' '}
-          <code className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs">
-            VITE_GOOGLE_CLIENT_ID
-          </code>{' '}
-          in your <code className="font-mono text-xs">.env</code> file and restart the dev server.
-          On Vercel, add it under Project Settings &rarr; Environment Variables and redeploy.
+          Set the following variables in your <code className="font-mono text-xs">.env</code> file
+          (and in Vercel Project Settings &rarr; Environment Variables), then restart or redeploy:
         </p>
-      </div>
-    );
-  } else if (googleStatus === 'loading') {
-    body = (
-      <div
-        role="status"
-        aria-live="polite"
-        className="flex h-11 w-72 items-center justify-center gap-2 rounded-full border border-slate-200 bg-slate-50 text-sm text-slate-500"
-      >
-        <Spinner />
-        Loading Google sign-in…
-      </div>
-    );
-  } else if (googleStatus === 'unavailable') {
-    body = (
-      <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-left text-sm leading-6 text-red-700">
-        <p className="font-medium">Google sign-in could not load</p>
-        <p className="mt-1">
-          The Google Identity Services script was blocked or the network request failed. Check your
-          connection, allow scripts from accounts.google.com, then reload the page.
-        </p>
-        <button
-          type="button"
-          onClick={() => window.location.reload()}
-          className="mt-3 inline-flex h-9 items-center rounded-lg bg-red-600 px-3 text-sm font-medium text-white transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
-        >
-          Reload page
-        </button>
+        <ul className="mt-2 list-disc space-y-1 pl-5 font-mono text-xs">
+          {missingEnvVars.map((name) => (
+            <li key={name}>{name}</li>
+          ))}
+        </ul>
       </div>
     );
   } else {
     body = (
       <div className="flex w-full flex-col items-center gap-3">
-        <GoogleLogin
-          onSuccess={handleSuccess}
-          onError={handleError}
-          theme="outline"
-          size="large"
-          shape="pill"
-          text="continue_with"
-          width={320}
-        />
-        <p className="text-xs text-slate-500">Use the Google account you want to sign in with.</p>
+        <button
+          type="button"
+          onClick={() => void signIn()}
+          disabled={isSigningIn}
+          className="inline-flex h-11 w-full max-w-xs items-center justify-center gap-3 rounded-full border border-slate-300 bg-white px-5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {isSigningIn ? <Spinner /> : <GoogleIcon />}
+          <span>{isSigningIn ? 'Signing in with Google…' : 'Continue with Google'}</span>
+        </button>
+        <p className="text-xs text-slate-500">
+          Use your Google account to access your multi-device dashboard.
+        </p>
       </div>
     );
   }
@@ -175,19 +116,18 @@ export function LoginPage() {
               Sign in to Very Safe Web
             </h1>
             <p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">
-              Continue with Google to open your personal dashboard. Your name, email and profile
-              picture are stored only in this browser.
+              Continue with Google to open your personal dashboard and sync across your devices.
             </p>
           </div>
 
           <div className="mt-8 flex flex-col items-center gap-4">
-            {errorMessage ? <Alert>{errorMessage}</Alert> : null}
+            {sessionError ? <Alert>{sessionError}</Alert> : null}
             {body}
           </div>
         </div>
 
         <p className="mt-6 text-center text-xs text-slate-400">
-          Secured by Google Identity Services &middot; OAuth 2.0
+          Secured by Firebase Authentication &middot; Google Sign-In
         </p>
       </div>
     </main>

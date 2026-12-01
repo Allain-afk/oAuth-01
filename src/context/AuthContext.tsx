@@ -1,29 +1,50 @@
-import { createContext, useCallback, useMemo, useState, type ReactNode } from 'react';
-import { googleLogout } from '@react-oauth/google';
-import { isGoogleAuthConfigured } from '../lib/config';
 import {
-  clearAccountCreatedAt,
-  clearStoredSession,
-  decodeGoogleCredential,
-  getOrCreateAccountCreatedAt,
-  readStoredSession,
-  writeStoredSession,
-} from '../lib/session';
+  createContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { FirebaseError } from 'firebase/app';
+import {
+  deleteUser,
+  onAuthStateChanged,
+  reauthenticateWithPopup,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { isFirebaseConfigured, missingFirebaseEnvVars } from '../lib/config';
+import { auth, db, googleProvider } from '../lib/firebase';
 import type { AuthStatus, SessionUser } from '../types/auth';
 
 export interface AuthContextValue {
   status: AuthStatus;
   user: SessionUser | null;
-  /** True when `VITE_GOOGLE_CLIENT_ID` was provided at build time. */
+  /** True when all required `VITE_FIREBASE_*` environment variables are set. */
   isConfigured: boolean;
-  /** Reason the last sign-in attempt failed, if any. */
+  /** Names of any missing required `VITE_FIREBASE_*` environment variables. */
+  missingEnvVars: readonly string[];
+  /** True while a Google sign-in popup flow is in progress. */
+  isSigningIn: boolean;
+  /** Reason the last auth or account action failed, if any. */
   sessionError: string | null;
-  /** Validate and persist a Google credential. Returns false when rejected. */
-  signIn: (credential: string) => boolean;
-  /** Clear the local session and revoke Google's session hint. */
-  signOut: () => void;
-  /** Forget everything this app stored for the account, then sign out. */
-  deleteAccountData: () => void;
+  /** Sign in with Google via Firebase Authentication. */
+  signIn: () => Promise<boolean>;
+  /** Sign out of Firebase Authentication. */
+  signOut: () => Promise<void>;
+  /** Delete stored Firestore vault data and the Firebase Auth user, then sign out. */
+  deleteAccountData: () => Promise<boolean>;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);
@@ -32,75 +53,200 @@ interface AuthProviderProps {
   children: ReactNode;
 }
 
+function toSessionUser(fbUser: User): SessionUser {
+  const creationTime = fbUser.metadata.creationTime;
+  const parsedCreation = creationTime ? new Date(creationTime) : null;
+  const accountCreatedAt =
+    parsedCreation && !Number.isNaN(parsedCreation.getTime())
+      ? parsedCreation.toISOString()
+      : new Date().toISOString();
+
+  return {
+    id: fbUser.uid,
+    name: fbUser.displayName?.trim() || fbUser.email || 'User',
+    email: fbUser.email ?? '',
+    picture: fbUser.photoURL ?? null,
+    accountCreatedAt,
+  };
+}
+
+function getReadableAuthError(error: unknown, fallback: string): string {
+  if (!(error instanceof FirebaseError)) {
+    return error instanceof Error ? error.message : fallback;
+  }
+
+  switch (error.code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in was cancelled. You can try again whenever you are ready.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the Google sign-in pop-up. Allow pop-ups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized for Google sign-in in Firebase Authentication. Add it under Authentication > Settings > Authorized domains.';
+    case 'auth/operation-not-allowed':
+      return 'Google sign-in is not enabled in Firebase Authentication yet. Enable the Google provider in Firebase Console.';
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Firebase. Check your connection and try again.';
+    default:
+      return error.message || fallback;
+  }
+}
+
+async function syncUserProfile(fbUser: User): Promise<void> {
+  if (!db) return;
+
+  try {
+    const profileName = fbUser.displayName?.trim() || fbUser.email || 'User';
+    await setDoc(
+      doc(db, 'users', fbUser.uid),
+      {
+        email: fbUser.email ?? '',
+        name: profileName,
+        lastSignInAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+  } catch {
+    // Best-effort sync: allow sign-in to succeed even if Firestore database
+    // or security rules have not been provisioned in the console yet.
+  }
+}
+
+async function deleteFirestoreUserData(uid: string): Promise<void> {
+  if (!db) return;
+
+  try {
+    const accountsSnapshot = await getDocs(collection(db, 'users', uid, 'accounts'));
+    const docsToDelete = [...accountsSnapshot.docs];
+
+    // Commit deletes in batches of 450 to stay safely below Firestore's 500-op limit.
+    for (let i = 0; i < docsToDelete.length; i += 450) {
+      const batch = writeBatch(db);
+      for (const accountDoc of docsToDelete.slice(i, i + 450)) {
+        batch.delete(accountDoc.ref);
+      }
+      await batch.commit();
+    }
+
+    await deleteDoc(doc(db, 'users', uid));
+  } catch {
+    // Best-effort cleanup in case Firestore is not yet enabled or is empty.
+  }
+}
+
 export function AuthProvider({ children }: AuthProviderProps) {
-  // Validate any persisted session during the first render so reloading never
-  // flashes the login screen for a signed-in user.
-  const [user, setUser] = useState<SessionUser | null>(() => readStoredSession());
+  const [status, setStatus] = useState<AuthStatus>(auth ? 'loading' : 'unauthenticated');
+  const [user, setUser] = useState<SessionUser | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
-  const signIn = useCallback((credential: string): boolean => {
+  useEffect(() => {
+    if (!auth) {
+      setStatus('unauthenticated');
+      setUser(null);
+      return;
+    }
+
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser) {
+        setUser(toSessionUser(fbUser));
+        setStatus('authenticated');
+        void syncUserProfile(fbUser);
+      } else {
+        setUser(null);
+        setStatus('unauthenticated');
+      }
+    });
+
+    return unsubscribe;
+  }, []);
+
+  const signIn = useCallback(async (): Promise<boolean> => {
+    if (!auth) {
+      setSessionError('Firebase Authentication is not configured.');
+      return false;
+    }
+
+    if (isSigningIn) return false;
+
+    setIsSigningIn(true);
+    setSessionError(null);
+
     try {
-      const claims = decodeGoogleCredential(credential);
+      await signInWithPopup(auth, googleProvider);
+      return true;
+    } catch (error) {
+      setSessionError(getReadableAuthError(error, 'Google sign-in failed. Please try again.'));
+      return false;
+    } finally {
+      setIsSigningIn(false);
+    }
+  }, [isSigningIn]);
 
-      const nextUser: SessionUser = {
-        id: claims.sub,
-        name: claims.name,
-        email: claims.email,
-        picture: claims.picture ?? null,
-        // Recorded on this app's first sign-in for the account; Google does not
-        // expose the original Google Account creation date.
-        accountCreatedAt: getOrCreateAccountCreatedAt(claims.sub),
-      };
+  const signOut = useCallback(async (): Promise<void> => {
+    setSessionError(null);
+    if (!auth) {
+      setUser(null);
+      setStatus('unauthenticated');
+      return;
+    }
 
-      if (!writeStoredSession(nextUser)) {
-        setSessionError(
-          'Your browser blocked local storage, so the session could not be saved. Allow site data and try again.',
-        );
-        return false;
+    try {
+      await firebaseSignOut(auth);
+    } catch (error) {
+      setSessionError(getReadableAuthError(error, 'Sign-out failed. Please try again.'));
+    }
+  }, []);
+
+  const deleteAccountData = useCallback(async (): Promise<boolean> => {
+    if (!auth?.currentUser) {
+      setUser(null);
+      setStatus('unauthenticated');
+      return true;
+    }
+
+    const currentUser = auth.currentUser;
+    setSessionError(null);
+
+    try {
+      await deleteFirestoreUserData(currentUser.uid);
+
+      try {
+        await deleteUser(currentUser);
+      } catch (error) {
+        if (error instanceof FirebaseError && error.code === 'auth/requires-recent-login') {
+          await reauthenticateWithPopup(currentUser, googleProvider);
+          await deleteUser(currentUser);
+        } else {
+          throw error;
+        }
       }
 
-      setUser(nextUser);
-      setSessionError(null);
       return true;
     } catch (error) {
       setSessionError(
-        error instanceof Error ? error.message : 'Sign-in failed. Please try again.',
+        getReadableAuthError(
+          error,
+          'Could not delete your account data right now. Please try again.',
+        ),
       );
       return false;
     }
   }, []);
 
-  const signOut = useCallback((): void => {
-    clearStoredSession();
-    setUser(null);
-    setSessionError(null);
-
-    // Also clear Google's own session hint so the next sign-in asks which
-    // account to use. Safe to call even when Google Identity Services never
-    // loaded (for example when the client ID is missing).
-    try {
-      googleLogout();
-    } catch {
-      // Nothing to revoke when the GIS library is unavailable.
-    }
-  }, []);
-
-  const deleteAccountData = useCallback((): void => {
-    if (user) clearAccountCreatedAt(user.id);
-    signOut();
-  }, [signOut, user]);
-
   const value = useMemo<AuthContextValue>(
     () => ({
-      status: user ? 'authenticated' : 'unauthenticated',
+      status,
       user,
-      isConfigured: isGoogleAuthConfigured,
+      isConfigured: isFirebaseConfigured,
+      missingEnvVars: missingFirebaseEnvVars,
+      isSigningIn,
       sessionError,
       signIn,
       signOut,
       deleteAccountData,
     }),
-    [user, sessionError, signIn, signOut, deleteAccountData],
+    [status, user, isSigningIn, sessionError, signIn, signOut, deleteAccountData],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

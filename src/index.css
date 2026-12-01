@@ -15,6 +15,18 @@
     @apply bg-slate-50 text-slate-900 antialiased;
   }
 
+  /* Prevent scroll chaining from modal dialogs and backdrops to the page behind them. */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgb(15 23 42 / 0.5);
+    backdrop-filter: blur(4px);
+  }
+
   /* Respect users who prefer reduced motion. */
   @media (prefers-reduced-motion: reduce) {
     *,
