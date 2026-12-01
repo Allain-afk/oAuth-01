@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ToastTone } from '../hooks/useToasts';
 import type {
   AccountCategory,
   AccountSecretPayload,
@@ -6,6 +7,7 @@ import type {
 } from '../types/vault';
 import { AccountCard } from './AccountCard';
 import { AccountModal } from './AccountModal';
+import { ButtonSpinner } from './ButtonSpinner';
 
 interface VaultSectionProps {
   entries: DecryptedAccountEntry[];
@@ -15,6 +17,7 @@ interface VaultSectionProps {
   isBusy: boolean;
   onResetCategory: () => void;
   onOpenSecurity?: () => void;
+  onNotify: (message: string, tone?: ToastTone) => void;
   onAddEntry: (payload: AccountSecretPayload) => Promise<boolean>;
   onUpdateEntry: (id: string, payload: AccountSecretPayload) => Promise<boolean>;
   onDeleteEntry: (id: string) => Promise<boolean>;
@@ -30,6 +33,7 @@ export function VaultSection({
   isBusy,
   onResetCategory,
   onOpenSecurity,
+  onNotify,
   onAddEntry,
   onUpdateEntry,
   onDeleteEntry,
@@ -39,7 +43,6 @@ export function VaultSection({
   const [copiedFeedback, setCopiedFeedback] = useState<{ id: string; field: 'user' | 'pass' } | null>(
     null,
   );
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<DecryptedAccountEntry | null>(null);
@@ -92,10 +95,11 @@ export function VaultSection({
     try {
       await navigator.clipboard.writeText(value);
       setCopiedFeedback({ id, field });
-      setStatusMessage(
+      onNotify(
         field === 'pass'
-          ? 'Password copied (auto-clears in 30s while this tab is active).'
+          ? 'Password copied (auto-clears in 30s while active).'
           : 'Username copied to clipboard.',
+        'success',
       );
 
       if (copyFeedbackTimerRef.current !== undefined) {
@@ -125,7 +129,7 @@ export function VaultSection({
         }, CLIPBOARD_CLEAR_MS);
       }
     } catch {
-      setStatusMessage('Clipboard access was blocked by your browser.');
+      onNotify('Clipboard access was blocked by your browser.', 'error');
     }
   };
 
@@ -134,16 +138,27 @@ export function VaultSection({
     existingId?: string,
   ): Promise<boolean> => {
     if (existingId) {
-      return onUpdateEntry(existingId, payload);
+      const ok = await onUpdateEntry(existingId, payload);
+      if (ok) {
+        window.setTimeout(() => onNotify(`Updated ${payload.service}.`, 'success'), 50);
+      }
+      return ok;
     }
-    return onAddEntry(payload);
+
+    const ok = await onAddEntry(payload);
+    if (ok) {
+      window.setTimeout(() => onNotify(`Saved ${payload.service} to your vault.`, 'success'), 50);
+    }
+    return ok;
   };
 
   const handleConfirmDelete = async (): Promise<void> => {
     if (!entryToDelete) return;
+    const serviceName = entryToDelete.service;
     const ok = await onDeleteEntry(entryToDelete.id);
     if (ok) {
       setEntryToDelete(null);
+      window.setTimeout(() => onNotify(`Removed ${serviceName} from your vault.`, 'info'), 50);
     }
   };
 
@@ -201,22 +216,6 @@ export function VaultSection({
       {error ? (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
-        </div>
-      ) : null}
-
-      <div aria-live="polite" className="sr-only">
-        {statusMessage ?? ''}
-      </div>
-      {statusMessage ? (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-          <span>{statusMessage}</span>
-          <button
-            type="button"
-            onClick={() => setStatusMessage(null)}
-            className="font-medium text-emerald-900 underline"
-          >
-            Dismiss
-          </button>
         </div>
       ) : null}
 
@@ -391,8 +390,9 @@ export function VaultSection({
             type="button"
             disabled={isBusy}
             onClick={() => void handleConfirmDelete()}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg bg-red-600 px-3.5 text-sm font-medium text-white shadow-xs hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:opacity-60"
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-red-600 px-3.5 text-sm font-medium text-white shadow-xs hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:opacity-60"
           >
+            {isBusy ? <ButtonSpinner /> : null}
             {isBusy ? 'Deleting…' : 'Delete account entry'}
           </button>
         </div>

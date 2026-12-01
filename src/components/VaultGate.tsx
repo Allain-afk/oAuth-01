@@ -6,6 +6,7 @@ import {
 } from '../lib/crypto';
 import { isWebAuthnSupported } from '../lib/passkey';
 import type { VaultMeta, VaultStatus } from '../types/vault';
+import { ButtonSpinner } from './ButtonSpinner';
 
 interface VaultGateProps {
   status: VaultStatus;
@@ -61,6 +62,8 @@ export function VaultGate({
 
   const [recoveryConfirmed, setRecoveryConfirmed] = useState(false);
   const [recoveryCopied, setRecoveryCopied] = useState(false);
+  const [recoveryDownloaded, setRecoveryDownloaded] = useState(false);
+  const [activeAction, setActiveAction] = useState<'passkey' | 'submit' | null>(null);
 
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -107,6 +110,8 @@ export function VaultGate({
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+    setRecoveryDownloaded(true);
+    window.setTimeout(() => setRecoveryDownloaded(false), 2000);
   };
 
   const handleSetupSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -123,12 +128,17 @@ export function VaultGate({
       return;
     }
 
-    const ok = await onSetup(passphrase, passphraseHint);
-    if (ok) {
-      setPassphrase('');
-      setConfirmPassphrase('');
-      setPassphraseHint('');
-      setRecoveryConfirmed(false);
+    setActiveAction('submit');
+    try {
+      const ok = await onSetup(passphrase, passphraseHint);
+      if (ok) {
+        setPassphrase('');
+        setConfirmPassphrase('');
+        setPassphraseHint('');
+        setRecoveryConfirmed(false);
+      }
+    } finally {
+      setActiveAction(null);
     }
   };
 
@@ -141,9 +151,14 @@ export function VaultGate({
       return;
     }
 
-    const ok = await onUnlock(passphrase);
-    if (ok) {
-      setPassphrase('');
+    setActiveAction('submit');
+    try {
+      const ok = await onUnlock(passphrase);
+      if (ok) {
+        setPassphrase('');
+      }
+    } finally {
+      setActiveAction(null);
     }
   };
 
@@ -164,13 +179,18 @@ export function VaultGate({
       return;
     }
 
-    const ok = await onRecoverWithRecoveryKey(recoveryKeyInput, passphrase, passphraseHint);
-    if (ok) {
-      setRecoveryKeyInput('');
-      setPassphrase('');
-      setConfirmPassphrase('');
-      setPassphraseHint('');
-      setIsRecoveryMode(false);
+    setActiveAction('submit');
+    try {
+      const ok = await onRecoverWithRecoveryKey(recoveryKeyInput, passphrase, passphraseHint);
+      if (ok) {
+        setRecoveryKeyInput('');
+        setPassphrase('');
+        setConfirmPassphrase('');
+        setPassphraseHint('');
+        setIsRecoveryMode(false);
+      }
+    } finally {
+      setActiveAction(null);
     }
   };
 
@@ -209,16 +229,24 @@ export function VaultGate({
               <button
                 type="button"
                 onClick={() => void handleCopyRecoveryKey()}
-                className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                className={`inline-flex min-h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                  recoveryCopied
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
               >
-                {recoveryCopied ? 'Copied' : 'Copy key'}
+                {recoveryCopied ? 'Copied ✓' : 'Copy key'}
               </button>
               <button
                 type="button"
                 onClick={handleDownloadRecoveryKey}
-                className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                className={`inline-flex min-h-9 items-center gap-1 rounded-lg border px-3 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                  recoveryDownloaded
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
               >
-                Download .txt
+                {recoveryDownloaded ? 'Downloaded ✓' : 'Download .txt'}
               </button>
             </div>
           </div>
@@ -359,18 +387,23 @@ export function VaultGate({
               disabled={isBusy}
               onClick={() => {
                 setLocalError(null);
-                void onUnlockWithPasskey();
+                setActiveAction('passkey');
+                void onUnlockWithPasskey().finally(() => setActiveAction(null));
               }}
               className="inline-flex min-h-11 w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-900 shadow-2xs transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-60"
             >
-              <svg className="size-4 text-slate-700" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                <path
-                  fillRule="evenodd"
-                  d="M10 2a5 5 0 0 0-5 5v1a2 2 0 0 0-2 2v5a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-5a2 2 0 0 0-2-2V7a5 5 0 0 0-5-5Zm-3.5 5a3.5 3.5 0 1 1 7 0v1h-7V7Zm3.5 4.25a1.25 1.25 0 0 1 .75 2.25v1.25a.75.75 0 0 1-1.5 0V13.5A1.25 1.25 0 0 1 10 11.25Z"
-                  clipRule="evenodd"
-                />
-              </svg>
-              {isBusy ? 'Waiting for passkey…' : 'Unlock with Passkey'}
+              {isBusy && activeAction === 'passkey' ? (
+                <ButtonSpinner className="size-4 text-slate-700" />
+              ) : (
+                <svg className="size-4 text-slate-700" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <path
+                    fillRule="evenodd"
+                    d="M10 2a5 5 0 0 0-5 5v1a2 2 0 0 0-2 2v5a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-5a2 2 0 0 0-2-2V7a5 5 0 0 0-5-5Zm-3.5 5a3.5 3.5 0 1 1 7 0v1h-7V7Zm3.5 4.25a1.25 1.25 0 0 1 .75 2.25v1.25a.75.75 0 0 1-1.5 0V13.5A1.25 1.25 0 0 1 10 11.25Z"
+                    clipRule="evenodd"
+                  />
+                </svg>
+              )}
+              {isBusy && activeAction === 'passkey' ? 'Waiting for passkey…' : 'Unlock with Passkey'}
             </button>
 
             <div className="relative flex items-center">
@@ -426,8 +459,13 @@ export function VaultGate({
               {!isSetup && !isRecoveryMode && storedHint ? (
                 <button
                   type="button"
+                  aria-pressed={showHint}
                   onClick={() => setShowHint((prev) => !prev)}
-                  className="text-xs font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
+                  className={`rounded-md px-2 py-0.5 text-xs font-medium ${
+                    showHint
+                      ? 'bg-slate-200 text-slate-900'
+                      : 'text-slate-600 underline decoration-slate-300 underline-offset-2 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
                 >
                   {showHint ? 'Hide hint' : 'Show hint'}
                 </button>
@@ -553,7 +591,8 @@ export function VaultGate({
               disabled={isBusy}
               className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 text-sm font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
             >
-              {isBusy
+              {isBusy && activeAction === 'submit' ? <ButtonSpinner /> : null}
+              {isBusy && activeAction === 'submit'
                 ? isSetup
                   ? 'Creating vault…'
                   : isRecoveryMode

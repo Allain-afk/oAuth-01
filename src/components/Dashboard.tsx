@@ -1,19 +1,24 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
+import { useToasts } from '../hooks/useToasts';
 import { useVault } from '../hooks/useVault';
 import { ACCOUNT_CATEGORIES, type AccountCategory } from '../types/vault';
 import { AccountProfileView } from './AccountProfileView';
 import { Avatar } from './Avatar';
 import { BrandMark } from './BrandMark';
+import { ButtonSpinner } from './ButtonSpinner';
 import { MobileDrawer } from './MobileDrawer';
 import { SecurityBackupView } from './SecurityBackupView';
 import { SidebarContent, type DashboardView } from './SidebarContent';
+import { ToastRegion } from './ToastRegion';
 import { VaultGate } from './VaultGate';
 import { VaultSection } from './VaultSection';
 
 export function Dashboard() {
   const { user, signOut, deleteAccountData, sessionError } = useAuth();
   const vault = useVault(user);
+  const { toasts, liveMessage, notify, dismiss, pauseAutoDismiss, resumeAutoDismiss } =
+    useToasts();
 
   const [activeView, setActiveView] = useState<DashboardView>('vault');
   const [selectedCategory, setSelectedCategory] = useState<'All' | AccountCategory>('All');
@@ -98,6 +103,29 @@ export function Dashboard() {
   const handleLockVault = (): void => {
     vault.lockVault('Vault locked.');
     setMobileDrawerOpen(false);
+    notify('Vault locked.', 'info');
+  };
+
+  const handleUnlockWithPassphrase = async (passphrase: string): Promise<boolean> => {
+    const ok = await vault.unlockVault(passphrase);
+    if (ok) notify('Vault unlocked.', 'success');
+    return ok;
+  };
+
+  const handleUnlockWithPasskey = async (): Promise<boolean> => {
+    const ok = await vault.unlockWithPasskey();
+    if (ok) notify('Vault unlocked with Passkey.', 'success');
+    return ok;
+  };
+
+  const handleRecoverWithRecoveryKey = async (
+    recoveryKey: string,
+    newPassphrase: string,
+    newHint?: string,
+  ): Promise<boolean> => {
+    const ok = await vault.recoverWithRecoveryKey(recoveryKey, newPassphrase, newHint);
+    if (ok) notify('Master Passphrase reset and vault unlocked.', 'success');
+    return ok;
   };
 
   const mobileBarTitle =
@@ -158,7 +186,7 @@ export function Dashboard() {
               aria-expanded={isMobileDrawerOpen}
               aria-controls={drawerId}
               onClick={() => setMobileDrawerOpen(true)}
-              className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
             >
               <svg className="size-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                 <path
@@ -207,11 +235,14 @@ export function Dashboard() {
                 notice={vault.notice}
                 isBusy={vault.isBusy}
                 onRetry={vault.reloadVaultMeta}
-                onAcknowledgeRecoveryKey={vault.acknowledgeRecoveryKey}
+                onAcknowledgeRecoveryKey={() => {
+                  vault.acknowledgeRecoveryKey();
+                  notify('Vault is unlocked and ready.', 'success');
+                }}
                 onSetup={vault.setupVault}
-                onUnlock={vault.unlockVault}
-                onUnlockWithPasskey={vault.unlockWithPasskey}
-                onRecoverWithRecoveryKey={vault.recoverWithRecoveryKey}
+                onUnlock={handleUnlockWithPassphrase}
+                onUnlockWithPasskey={handleUnlockWithPasskey}
+                onRecoverWithRecoveryKey={handleRecoverWithRecoveryKey}
               />
             ) : (
               <VaultSection
@@ -222,6 +253,7 @@ export function Dashboard() {
                 isBusy={vault.isBusy}
                 onResetCategory={() => setSelectedCategory('All')}
                 onOpenSecurity={() => handleSelectView('security')}
+                onNotify={notify}
                 onAddEntry={vault.addEntry}
                 onUpdateEntry={vault.updateEntry}
                 onDeleteEntry={vault.deleteEntry}
@@ -235,6 +267,7 @@ export function Dashboard() {
               entryCount={vault.entries.length}
               error={vault.error}
               isBusy={vault.isBusy}
+              onNotify={notify}
               onLockVault={handleLockVault}
               onGoToVault={() => handleSelectView('vault')}
               onChangeMasterPassphrase={vault.changeMasterPassphrase}
@@ -290,7 +323,7 @@ export function Dashboard() {
             autoFocus
             disabled={isDeleting}
             onClick={() => setDeletionDialogOpen(false)}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 shadow-xs transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 shadow-xs hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
           >
             Cancel
           </button>
@@ -298,12 +331,22 @@ export function Dashboard() {
             type="button"
             disabled={isDeleting}
             onClick={() => void handleDeleteAccount()}
-            className="inline-flex min-h-10 items-center justify-center rounded-lg bg-red-600 px-3.5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-red-600 px-3.5 text-sm font-medium text-white shadow-xs hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:cursor-not-allowed disabled:opacity-60"
           >
+            {isDeleting ? <ButtonSpinner /> : null}
             {isDeleting ? 'Deleting…' : 'Delete my data'}
           </button>
         </div>
       </dialog>
+
+      {/* Non-intrusive top-layer toast notifications */}
+      <ToastRegion
+        toasts={toasts}
+        liveMessage={liveMessage}
+        onDismiss={dismiss}
+        onPause={pauseAutoDismiss}
+        onResume={resumeAutoDismiss}
+      />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useId, useState, type ChangeEvent, type FormEvent } from 'react';
+import type { ToastTone } from '../hooks/useToasts';
 import type { ImportBackupResult } from '../hooks/useVault';
 import {
   evaluatePassphraseStrength,
@@ -13,6 +14,16 @@ import type {
   VaultMeta,
   VaultStatus,
 } from '../types/vault';
+import { ButtonSpinner } from './ButtonSpinner';
+
+type SecurityBusyAction =
+  | 'upgrade'
+  | 'passkey-add'
+  | 'passkey-remove'
+  | 'passphrase'
+  | 'rotate'
+  | 'import'
+  | null;
 
 interface SecurityBackupViewProps {
   vaultStatus: VaultStatus;
@@ -21,6 +32,7 @@ interface SecurityBackupViewProps {
   entryCount: number;
   error: string | null;
   isBusy: boolean;
+  onNotify: (message: string, tone?: ToastTone) => void;
   onLockVault: () => void;
   onGoToVault: () => void;
   onChangeMasterPassphrase: (
@@ -43,6 +55,7 @@ export function SecurityBackupView({
   entryCount,
   error,
   isBusy,
+  onNotify,
   onLockVault,
   onGoToVault,
   onChangeMasterPassphrase,
@@ -53,8 +66,9 @@ export function SecurityBackupView({
   onExportBackup,
   onImportBackup,
 }: SecurityBackupViewProps) {
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<SecurityBusyAction>(null);
+  const [removingPasskeyId, setRemovingPasskeyId] = useState<string | null>(null);
 
   // V1 upgrade state
   const [upgradePassphrase, setUpgradePassphrase] = useState('');
@@ -70,12 +84,14 @@ export function SecurityBackupView({
   const [curPassForRotate, setCurPassForRotate] = useState('');
   const [generatedRecoveryKey, setGeneratedRecoveryKey] = useState<string | null>(null);
   const [recoveryCopied, setRecoveryCopied] = useState(false);
+  const [recoveryDownloaded, setRecoveryDownloaded] = useState(false);
 
   // Passkey registration state
   const [passkeyLabel, setPasskeyLabel] = useState('');
   const [passkeyPassphrase, setPasskeyPassphrase] = useState('');
 
-  // Encrypted backup import state
+  // Encrypted backup export / import state
+  const [justExported, setJustExported] = useState(false);
   const [pendingBackupData, setPendingBackupData] = useState<unknown>(null);
   const [backupPassphrase, setBackupPassphrase] = useState('');
 
@@ -118,12 +134,16 @@ export function SecurityBackupView({
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+    setRecoveryDownloaded(true);
+    onNotify('Downloaded Emergency Recovery Key.', 'success');
+    window.setTimeout(() => setRecoveryDownloaded(false), 2000);
   };
 
   const copyRecoveryKey = async (keyText: string): Promise<void> => {
     try {
       await navigator.clipboard.writeText(keyText);
       setRecoveryCopied(true);
+      onNotify('Copied Emergency Recovery Key.', 'success');
       window.setTimeout(() => setRecoveryCopied(false), 2500);
     } catch {
       setLocalError('Clipboard access was blocked. Copy the Recovery Key manually or download it.');
@@ -133,21 +153,23 @@ export function SecurityBackupView({
   const handleUpgradeSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     setLocalError(null);
-    setStatusMessage(null);
-
-    const key = await onUpgradeV1ToV2(upgradePassphrase, upgradeHint);
-    if (key) {
-      setUpgradePassphrase('');
-      setUpgradeHint('');
-      setGeneratedRecoveryKey(key);
-      setStatusMessage('Vault upgraded to v2. Save your new Emergency Recovery Key below.');
+    setBusyAction('upgrade');
+    try {
+      const key = await onUpgradeV1ToV2(upgradePassphrase, upgradeHint);
+      if (key) {
+        setUpgradePassphrase('');
+        setUpgradeHint('');
+        setGeneratedRecoveryKey(key);
+        onNotify('Vault upgraded to v2. Save your new Recovery Key.', 'success');
+      }
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleChangePassphraseSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     setLocalError(null);
-    setStatusMessage(null);
 
     if (newPassphrase.length < MIN_PASSPHRASE_LENGTH) {
       setLocalError(`New Master Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
@@ -158,38 +180,64 @@ export function SecurityBackupView({
       return;
     }
 
-    const ok = await onChangeMasterPassphrase(curPassForChange, newPassphrase, newHint);
-    if (ok) {
-      setCurPassForChange('');
-      setNewPassphrase('');
-      setConfirmNewPassphrase('');
-      setStatusMessage('Master Passphrase and hint updated.');
+    setBusyAction('passphrase');
+    try {
+      const ok = await onChangeMasterPassphrase(curPassForChange, newPassphrase, newHint);
+      if (ok) {
+        setCurPassForChange('');
+        setNewPassphrase('');
+        setConfirmNewPassphrase('');
+        onNotify('Master Passphrase and hint updated.', 'success');
+      }
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleRotateRecoverySubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     setLocalError(null);
-    setStatusMessage(null);
-
-    const newKey = await onRotateRecoveryKey(curPassForRotate);
-    if (newKey) {
-      setCurPassForRotate('');
-      setGeneratedRecoveryKey(newKey);
-      setStatusMessage('Generated a new Emergency Recovery Key. Any previous key is now invalid.');
+    setBusyAction('rotate');
+    try {
+      const newKey = await onRotateRecoveryKey(curPassForRotate);
+      if (newKey) {
+        setCurPassForRotate('');
+        setGeneratedRecoveryKey(newKey);
+        onNotify('Generated a new Emergency Recovery Key.', 'success');
+      }
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleRegisterPasskeySubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     setLocalError(null);
-    setStatusMessage(null);
+    setBusyAction('passkey-add');
+    try {
+      const ok = await onRegisterPasskey(passkeyPassphrase, passkeyLabel || 'This Device');
+      if (ok) {
+        setPasskeyLabel('');
+        setPasskeyPassphrase('');
+        onNotify('Passkey registered for biometric unlock.', 'success');
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
-    const ok = await onRegisterPasskey(passkeyPassphrase, passkeyLabel || 'This Device');
-    if (ok) {
-      setPasskeyLabel('');
-      setPasskeyPassphrase('');
-      setStatusMessage('Passkey registered for biometric vault unlock.');
+  const handleRemovePasskey = async (passkey: PasskeyRecord): Promise<void> => {
+    setLocalError(null);
+    setBusyAction('passkey-remove');
+    setRemovingPasskeyId(passkey.id);
+    try {
+      const ok = await onRemovePasskey(passkey.id);
+      if (ok) {
+        onNotify(`Removed passkey "${passkey.label}".`, 'info');
+      }
+    } finally {
+      setRemovingPasskeyId(null);
+      setBusyAction(null);
     }
   };
 
@@ -207,7 +255,10 @@ export function SecurityBackupView({
     link.click();
     link.remove();
     URL.revokeObjectURL(objectUrl);
-    setStatusMessage(`Exported encrypted backup (${backup.entries.length} entries).`);
+
+    setJustExported(true);
+    window.setTimeout(() => setJustExported(false), 2000);
+    onNotify(`Exported encrypted backup (${backup.entries.length} entries).`, 'success');
   };
 
   const handleFileSelected = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -216,9 +267,9 @@ export function SecurityBackupView({
     if (!file) return;
 
     setLocalError(null);
-    setStatusMessage(null);
     setPendingBackupData(null);
     setBackupPassphrase('');
+    setBusyAction('import');
 
     try {
       const text = await file.text();
@@ -233,9 +284,11 @@ export function SecurityBackupView({
         setLocalError(result.error);
         return;
       }
-      setStatusMessage(`Imported ${result.imported} encrypted account(s) into your vault.`);
+      onNotify(`Imported ${result.imported} encrypted account(s).`, 'success');
     } catch {
       setLocalError('Could not read that file. Choose a valid JSON backup.');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -244,15 +297,20 @@ export function SecurityBackupView({
     if (!pendingBackupData) return;
 
     setLocalError(null);
-    const result = await onImportBackup(pendingBackupData, backupPassphrase);
-    if (result.error) {
-      setLocalError(result.error);
-      return;
-    }
+    setBusyAction('import');
+    try {
+      const result = await onImportBackup(pendingBackupData, backupPassphrase);
+      if (result.error) {
+        setLocalError(result.error);
+        return;
+      }
 
-    setPendingBackupData(null);
-    setBackupPassphrase('');
-    setStatusMessage(`Imported ${result.imported} encrypted account(s) into your vault.`);
+      setPendingBackupData(null);
+      setBackupPassphrase('');
+      onNotify(`Imported ${result.imported} encrypted account(s).`, 'success');
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   return (
@@ -269,22 +327,6 @@ export function SecurityBackupView({
       {displayedError ? (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {displayedError}
-        </div>
-      ) : null}
-
-      {statusMessage ? (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
-        >
-          <span>{statusMessage}</span>
-          <button
-            type="button"
-            onClick={() => setStatusMessage(null)}
-            className="text-xs font-medium text-emerald-900 underline"
-          >
-            Dismiss
-          </button>
         </div>
       ) : null}
 
@@ -306,16 +348,24 @@ export function SecurityBackupView({
             <button
               type="button"
               onClick={() => void copyRecoveryKey(generatedRecoveryKey)}
-              className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className={`inline-flex min-h-9 items-center rounded-lg border px-3 text-xs font-medium ${
+                recoveryCopied
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
             >
-              {recoveryCopied ? 'Copied' : 'Copy key'}
+              {recoveryCopied ? 'Copied ✓' : 'Copy key'}
             </button>
             <button
               type="button"
               onClick={() => downloadRecoveryKeyFile(generatedRecoveryKey)}
-              className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className={`inline-flex min-h-9 items-center rounded-lg border px-3 text-xs font-medium ${
+                recoveryDownloaded
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
             >
-              Download .txt
+              {recoveryDownloaded ? 'Downloaded ✓' : 'Download .txt'}
             </button>
             <button
               type="button"
@@ -432,9 +482,10 @@ export function SecurityBackupView({
             <button
               type="submit"
               disabled={isBusy}
-              className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
             >
-              {isBusy ? 'Upgrading vault…' : 'Upgrade to Vault v2'}
+              {isBusy && busyAction === 'upgrade' ? <ButtonSpinner /> : null}
+              {isBusy && busyAction === 'upgrade' ? 'Upgrading vault…' : 'Upgrade to Vault v2'}
             </button>
           </form>
         </section>
@@ -459,6 +510,7 @@ export function SecurityBackupView({
             <ul className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-200">
               {passkeys.map((pk) => {
                 const isThisDomain = pk.rpId === curHost;
+                const isRemovingThis = isBusy && busyAction === 'passkey-remove' && removingPasskeyId === pk.id;
                 return (
                   <li
                     key={pk.id}
@@ -484,10 +536,11 @@ export function SecurityBackupView({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => void onRemovePasskey(pk.id)}
-                      className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                      onClick={() => void handleRemovePasskey(pk)}
+                      className="inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
                     >
-                      Remove
+                      {isRemovingThis ? <ButtonSpinner className="size-3.5" /> : null}
+                      {isRemovingThis ? 'Removing…' : 'Remove'}
                     </button>
                   </li>
                 );
@@ -543,9 +596,14 @@ export function SecurityBackupView({
               <button
                 type="submit"
                 disabled={isBusy}
-                className="inline-flex min-h-10 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 shadow-2xs hover:bg-slate-50 disabled:opacity-60"
+                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 shadow-2xs hover:bg-slate-50 disabled:opacity-60"
               >
-                {isBusy ? 'Waiting for device…' : 'Register Passkey on this device'}
+                {isBusy && busyAction === 'passkey-add' ? (
+                  <ButtonSpinner className="size-4 text-slate-700" />
+                ) : null}
+                {isBusy && busyAction === 'passkey-add'
+                  ? 'Waiting for device…'
+                  : 'Register Passkey on this device'}
               </button>
             </form>
           )}
@@ -632,9 +690,12 @@ export function SecurityBackupView({
             <button
               type="submit"
               disabled={isBusy}
-              className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
             >
-              Update passphrase &amp; hint
+              {isBusy && busyAction === 'passphrase' ? <ButtonSpinner /> : null}
+              {isBusy && busyAction === 'passphrase'
+                ? 'Updating passphrase…'
+                : 'Update passphrase & hint'}
             </button>
           </form>
 
@@ -659,9 +720,12 @@ export function SecurityBackupView({
             <button
               type="submit"
               disabled={isBusy}
-              className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+              className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
             >
-              Generate new Recovery Key
+              {isBusy && busyAction === 'rotate' ? (
+                <ButtonSpinner className="size-4 text-slate-700" />
+              ) : null}
+              {isBusy && busyAction === 'rotate' ? 'Generating…' : 'Generate new Recovery Key'}
             </button>
           </form>
         </section>
@@ -710,9 +774,10 @@ export function SecurityBackupView({
               <button
                 type="submit"
                 disabled={isBusy}
-                className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
               >
-                Decrypt &amp; import
+                {isBusy && busyAction === 'import' ? <ButtonSpinner /> : null}
+                {isBusy && busyAction === 'import' ? 'Importing…' : 'Decrypt & import'}
               </button>
               <button
                 type="button"
@@ -733,9 +798,13 @@ export function SecurityBackupView({
             type="button"
             disabled={!isUnlocked || entryCount === 0}
             onClick={handleExport}
-            className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className={`inline-flex min-h-10 items-center justify-center rounded-xl px-4 text-sm font-medium shadow-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              justExported
+                ? 'border border-emerald-300 bg-emerald-50 text-emerald-700'
+                : 'bg-slate-900 text-white hover:bg-slate-800'
+            }`}
           >
-            Export encrypted backup
+            {justExported ? 'Exported ✓' : 'Export encrypted backup'}
           </button>
 
           <label className="sr-only" htmlFor="backup-file-upload">
@@ -748,9 +817,12 @@ export function SecurityBackupView({
               const input = document.getElementById('backup-file-upload');
               if (input instanceof HTMLInputElement) input.click();
             }}
-            className="inline-flex min-h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Import backup file
+            {isBusy && busyAction === 'import' ? (
+              <ButtonSpinner className="size-4 text-slate-700" />
+            ) : null}
+            {isBusy && busyAction === 'import' ? 'Importing…' : 'Import backup file'}
           </button>
           <input
             id="backup-file-upload"

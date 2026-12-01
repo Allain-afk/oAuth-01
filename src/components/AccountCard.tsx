@@ -27,6 +27,18 @@ function toSafeHttpUrl(rawUrl: string): string | null {
   }
 }
 
+function CheckIcon() {
+  return (
+    <svg className="size-3.5 shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      <path
+        fillRule="evenodd"
+        d="M16.704 4.153a.75.75 0 0 1 .143 1.052l-8 10.5a.75.75 0 0 1-1.127.075l-4.5-4.5a.75.75 0 0 1 1.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 0 1 1.05-.143Z"
+        clipRule="evenodd"
+      />
+    </svg>
+  );
+}
+
 export function AccountCard({
   entry,
   isRevealed,
@@ -38,6 +50,8 @@ export function AccountCard({
 }: AccountCardProps) {
   const safeUrl = toSafeHttpUrl(entry.url);
   const monogram = entry.service.trim().charAt(0).toUpperCase() || '?';
+  const userCopied = copiedField === 'user';
+  const passCopied = copiedField === 'pass';
 
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs transition-colors hover:border-slate-300 sm:p-5">
@@ -83,14 +97,14 @@ export function AccountCard({
             type="button"
             disabled={entry.corrupted}
             onClick={onEdit}
-            className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50"
+            className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50"
           >
             Edit
           </button>
           <button
             type="button"
             onClick={onDelete}
-            className="inline-flex min-h-9 items-center rounded-lg border border-red-200 bg-white px-3 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
+            className="inline-flex min-h-9 items-center rounded-lg border border-red-200 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
           >
             Delete
           </button>
@@ -109,9 +123,14 @@ export function AccountCard({
             <button
               type="button"
               onClick={() => onCopy('user', entry.username)}
-              className="min-h-8 shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              className={`inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                userCopied
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
             >
-              {copiedField === 'user' ? 'Copied' : 'Copy'}
+              {userCopied ? <CheckIcon /> : null}
+              {userCopied ? 'Copied' : 'Copy'}
             </button>
           </div>
 
@@ -134,16 +153,25 @@ export function AccountCard({
                     : `Show password for ${entry.service}`
                 }
                 onClick={onToggleReveal}
-                className="min-h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                className={`min-h-8 rounded-lg border px-2.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                  isRevealed
+                    ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
               >
                 {isRevealed ? 'Hide' : 'Show'}
               </button>
               <button
                 type="button"
                 onClick={() => onCopy('pass', entry.password)}
-                className="min-h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                className={`inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                  passCopied
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
               >
-                {copiedField === 'pass' ? 'Copied' : 'Copy'}
+                {passCopied ? <CheckIcon /> : null}
+                {passCopied ? 'Copied' : 'Copy'}
               </button>
             </div>
           </div>

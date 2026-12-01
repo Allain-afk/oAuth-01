@@ -6,6 +6,7 @@ import {
   type AccountSecretPayload,
   type DecryptedAccountEntry,
 } from '../types/vault';
+import { ButtonSpinner } from './ButtonSpinner';
 
 interface AccountModalProps {
   isOpen: boolean;
@@ -34,7 +35,15 @@ export function AccountModal({
   const [url, setUrl] = useState('');
   const [notes, setNotes] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [justGenerated, setJustGenerated] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const generateTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (generateTimerRef.current !== undefined) window.clearTimeout(generateTimerRef.current);
+    };
+  }, []);
 
   const headingId = useId();
   const serviceId = useId();
@@ -56,6 +65,7 @@ export function AccountModal({
       setUrl(entry?.url ?? '');
       setNotes(entry?.notes ?? '');
       setShowPassword(false);
+      setJustGenerated(false);
       setFormError(null);
 
       if (!dialog.open) {
@@ -242,10 +252,19 @@ export function AccountModal({
                 onClick={() => {
                   setPassword(generateStrongPassword(20));
                   setShowPassword(true);
+                  setJustGenerated(true);
+                  if (generateTimerRef.current !== undefined) {
+                    window.clearTimeout(generateTimerRef.current);
+                  }
+                  generateTimerRef.current = window.setTimeout(() => setJustGenerated(false), 1500);
                 }}
-                className="rounded-md px-2 py-0.5 text-xs font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                className={`rounded-md px-2 py-0.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+                  justGenerated
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'text-slate-700 underline decoration-slate-300 underline-offset-2 hover:bg-slate-100 hover:text-slate-900'
+                }`}
               >
-                Generate strong password
+                {justGenerated ? 'Generated ✓' : 'Generate strong password'}
               </button>
             </div>
             <div className="relative mt-1.5">
@@ -331,8 +350,9 @@ export function AccountModal({
           <button
             type="submit"
             disabled={isBusy}
-            className="inline-flex min-h-10 items-center justify-center rounded-xl bg-slate-900 px-5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 text-sm font-medium text-white shadow-xs transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
           >
+            {isBusy ? <ButtonSpinner /> : null}
             {isBusy ? 'Encrypting & saving…' : isEditing ? 'Save changes' : 'Save encrypted'}
           </button>
         </div>
