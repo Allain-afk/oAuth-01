@@ -41,6 +41,10 @@
       "source": "/__/auth/:path*",
       "headers": [
         {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "unsafe-none"
+        },
+        {
           "key": "X-Frame-Options",
           "value": "SAMEORIGIN"
         },
