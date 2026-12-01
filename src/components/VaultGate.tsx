@@ -80,25 +80,20 @@ export function VaultGate({
   if (status === 'loading') {
     return (
       <section
-        aria-label="Accounts vault loading"
-        className="mt-8 rounded-2xl border border-slate-200 bg-white p-8 shadow-sm shadow-slate-200/50"
+        aria-busy="true"
+        aria-label="Loading your encrypted vault"
+        className="mx-auto mt-4 max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs"
       >
-        <div role="status" aria-live="polite" className="flex items-center gap-3 text-sm text-slate-600">
-          <svg
-            className="size-4 animate-spin text-slate-400"
-            viewBox="0 0 24 24"
-            fill="none"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" opacity="0.25" />
-            <path
-              d="M22 12a10 10 0 0 0-10-10"
-              stroke="currentColor"
-              strokeWidth="3"
-              strokeLinecap="round"
-            />
-          </svg>
-          Loading your encrypted vault…
+        <div className="animate-pulse space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="size-10 rounded-xl bg-slate-200" />
+            <div className="flex-1 space-y-2">
+              <div className="h-4 w-44 rounded bg-slate-200" />
+              <div className="h-3 w-64 rounded bg-slate-100" />
+            </div>
+          </div>
+          <div className="h-11 w-full rounded-xl bg-slate-100" />
+          <div className="ml-auto h-10 w-32 rounded-xl bg-slate-200" />
         </div>
       </section>
     );
@@ -108,16 +103,16 @@ export function VaultGate({
     return (
       <section
         aria-label="Accounts vault error"
-        className="mt-8 rounded-2xl border border-red-200 bg-white p-6 shadow-sm shadow-red-100/60"
+        className="mx-auto mt-4 max-w-lg rounded-2xl border border-red-200 bg-white p-6 shadow-2xs"
       >
-        <h2 className="text-base font-semibold text-slate-900">Unable to load your vault</h2>
+        <h1 className="text-lg font-semibold text-slate-900">Unable to load your vault</h1>
         <p role="alert" className="mt-2 text-sm leading-6 text-red-700">
           {error ?? 'Could not connect to Cloud Firestore.'}
         </p>
         <button
           type="button"
           onClick={() => void onRetry()}
-          className="mt-4 inline-flex h-10 items-center rounded-lg bg-slate-900 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+          className="mt-4 inline-flex min-h-10 items-center rounded-xl bg-slate-900 px-4 text-sm font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
         >
           Retry connection
         </button>
@@ -130,7 +125,7 @@ export function VaultGate({
   return (
     <section
       aria-labelledby="vault-gate-heading"
-      className="mt-8 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm shadow-slate-200/50"
+      className="mx-auto mt-2 max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs sm:mt-6"
     >
       <div className="border-b border-slate-100 bg-slate-50/70 px-6 py-5">
         <div className="flex items-start gap-3">
@@ -144,13 +139,13 @@ export function VaultGate({
             </svg>
           </div>
           <div>
-            <h2 id="vault-gate-heading" className="text-base font-semibold text-slate-900">
-              {isSetup ? 'Create your Master Passphrase' : 'Unlock your Saved Accounts Vault'}
-            </h2>
+            <h1 id="vault-gate-heading" className="text-lg font-semibold text-slate-900">
+              {isSetup ? 'Create your Master Passphrase' : 'Unlock your Saved Accounts'}
+            </h1>
             <p className="mt-1 text-sm leading-6 text-slate-500">
               {isSetup
                 ? 'Your saved usernames and passwords are encrypted in your browser before syncing across devices. Only this passphrase can decrypt them.'
-                : 'Enter your Master Passphrase to decrypt your saved usernames and passwords in memory on this device.'}
+                : 'Enter your Master Passphrase to decrypt your saved logins in memory on this device.'}
             </p>
           </div>
         </div>
@@ -205,7 +200,7 @@ export function VaultGate({
               }}
               aria-describedby={helpId}
               placeholder={isSetup ? `At least ${MIN_PASSPHRASE_LENGTH} characters` : 'Enter passphrase'}
-              className="block min-h-11 w-full rounded-xl border border-slate-300 bg-white pr-20 pl-3.5 text-base text-slate-900 shadow-xs transition-colors placeholder:text-slate-400 focus:border-slate-900 focus:outline-none sm:text-sm"
+              className="block min-h-11 w-full rounded-xl border border-slate-300 bg-white pr-20 pl-3.5 text-base text-slate-900 shadow-2xs transition-colors placeholder:text-slate-400 focus:border-slate-900 focus:outline-none sm:text-sm"
             />
             <button
               type="button"
@@ -253,7 +248,7 @@ export function VaultGate({
                 if (localError) setLocalError(null);
               }}
               placeholder="Re-enter your Master Passphrase"
-              className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-base text-slate-900 shadow-xs transition-colors placeholder:text-slate-400 focus:border-slate-900 focus:outline-none sm:text-sm"
+              className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-base text-slate-900 shadow-2xs transition-colors placeholder:text-slate-400 focus:border-slate-900 focus:outline-none sm:text-sm"
             />
           </div>
         ) : null}
@@ -262,7 +257,7 @@ export function VaultGate({
           <button
             type="submit"
             disabled={isBusy}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 text-sm font-medium text-white shadow-2xs transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
           >
             {isBusy
               ? isSetup
