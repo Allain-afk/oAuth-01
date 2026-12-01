@@ -1,4 +1,4 @@
-# Google OAuth Dashboard
+# Very Safe Web
 
 A small, production-ready React + Vite + TypeScript app that signs users in with
 Google, keeps the session across reloads, and shows a minimal profile dashboard.
@@ -18,6 +18,9 @@ Styled with Tailwind CSS and ready to deploy on Vercel.
 - **Dashboard** with avatar (initials fallback), name, email, account date, and a
   one-click logout that clears the session, calls `googleLogout()`, and returns
   to the login page immediately.
+- **Account Deletion request** on the dashboard: a confirmation dialog that
+  erases this app's stored profile data (including the recorded account date)
+  and signs the user out. The Google Account itself is never modified.
 - **Strict TypeScript** (`strict: true`), no `any` in application code.
 - **SPA fallback** rewrite in `vercel.json`.
 

@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { formatDate } from '../lib/format';
 import { Avatar } from './Avatar';
+import { BrandMark } from './BrandMark';
 
 interface DetailRowProps {
   label: string;
@@ -21,7 +23,19 @@ function DetailRow({ label, value, hint }: DetailRowProps) {
 }
 
 export function Dashboard() {
-  const { user, signOut } = useAuth();
+  const { user, signOut, deleteAccountData } = useAuth();
+  const [isDeletionDialogOpen, setDeletionDialogOpen] = useState(false);
+
+  // Close the confirmation dialog with Escape, matching native modal behaviour.
+  useEffect(() => {
+    if (!isDeletionDialogOpen) return;
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setDeletionDialogOpen(false);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isDeletionDialogOpen]);
 
   // App only renders the dashboard for an authenticated user; this narrows the type.
   if (!user) return null;
@@ -33,10 +47,8 @@ export function Dashboard() {
       <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <div className="flex size-9 items-center justify-center rounded-xl bg-slate-900 text-sm font-semibold text-white">
-              A
-            </div>
-            <span className="text-sm font-semibold text-slate-900">Account</span>
+            <BrandMark />
+            <span className="text-sm font-semibold text-slate-900">Very Safe Web</span>
           </div>
 
           <div className="flex items-center gap-3">
@@ -128,7 +140,80 @@ export function Dashboard() {
         <p className="mt-6 text-xs text-slate-400">
           Your session is stored locally in this browser. Logging out clears it.
         </p>
+
+        <section
+          aria-labelledby="deletion-heading"
+          className="mt-8 rounded-2xl border border-red-200 bg-white px-6 py-6 shadow-sm shadow-red-100/60"
+        >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 id="deletion-heading" className="text-sm font-semibold text-slate-900">
+                Account Deletion
+              </h2>
+              <p className="mt-1 max-w-md text-sm leading-6 text-slate-500">
+                Request removal of the name, email, profile picture and first sign-in date this app
+                saved for you. Your Google Account itself is never affected.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDeletionDialogOpen(true)}
+              className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-white px-3 text-sm font-medium text-red-700 shadow-sm transition-colors hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
+            >
+              Request account deletion
+            </button>
+          </div>
+        </section>
       </main>
+
+      {isDeletionDialogOpen ? (
+        <div
+          className="fixed inset-0 z-20 flex items-end justify-center bg-slate-900/50 p-4 backdrop-blur-sm sm:items-center"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setDeletionDialogOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="deletion-dialog-heading"
+            aria-describedby="deletion-dialog-description"
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <h2
+              id="deletion-dialog-heading"
+              className="text-base font-semibold tracking-tight text-slate-900"
+            >
+              Delete your account data?
+            </h2>
+            <p
+              id="deletion-dialog-description"
+              className="mt-2 text-sm leading-6 text-slate-500"
+            >
+              This app will forget your name, email, profile picture and first sign-in date, and
+              sign you out. It only stores that data in this browser. Your Google Account and
+              everything Google holds are not touched. This cannot be undone.
+            </p>
+            <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setDeletionDialogOpen(false)}
+                className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={deleteAccountData}
+                className="inline-flex h-9 items-center justify-center rounded-lg bg-red-600 px-3.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
+              >
+                Delete my data
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

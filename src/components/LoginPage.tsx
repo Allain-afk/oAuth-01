@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { GoogleLogin, type CredentialResponse } from '@react-oauth/google';
 import { useAuth } from '../hooks/useAuth';
 import { useGoogleIdentityReady } from '../hooks/useGoogleIdentityReady';
+import { BrandMark } from './BrandMark';
 
 const CANCELLED_MESSAGE = 'Sign-in was cancelled. You can try again whenever you are ready.';
 
@@ -169,11 +170,9 @@ export function LoginPage() {
       <div className="w-full max-w-md">
         <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm shadow-slate-200/50 sm:p-10">
           <div className="flex flex-col items-center text-center">
-            <div className="flex size-12 items-center justify-center rounded-2xl bg-slate-900 text-lg font-semibold text-white">
-              A
-            </div>
+            <BrandMark size="lg" />
             <h1 className="mt-6 text-2xl font-semibold tracking-tight text-slate-900">
-              Sign in to your account
+              Sign in to Very Safe Web
             </h1>
             <p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">
               Continue with Google to open your personal dashboard. Your name, email and profile

@@ -2,6 +2,7 @@ import { createContext, useCallback, useMemo, useState, type ReactNode } from 'r
 import { googleLogout } from '@react-oauth/google';
 import { isGoogleAuthConfigured } from '../lib/config';
 import {
+  clearAccountCreatedAt,
   clearStoredSession,
   decodeGoogleCredential,
   getOrCreateAccountCreatedAt,
@@ -21,6 +22,8 @@ export interface AuthContextValue {
   signIn: (credential: string) => boolean;
   /** Clear the local session and revoke Google's session hint. */
   signOut: () => void;
+  /** Forget everything this app stored for the account, then sign out. */
+  deleteAccountData: () => void;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);
@@ -82,6 +85,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
     }
   }, []);
 
+  const deleteAccountData = useCallback((): void => {
+    if (user) clearAccountCreatedAt(user.id);
+    signOut();
+  }, [signOut, user]);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       status: user ? 'authenticated' : 'unauthenticated',
@@ -90,8 +98,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
       sessionError,
       signIn,
       signOut,
+      deleteAccountData,
     }),
-    [user, sessionError, signIn, signOut],
+    [user, sessionError, signIn, signOut, deleteAccountData],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

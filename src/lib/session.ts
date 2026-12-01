@@ -169,3 +169,16 @@ export function getOrCreateAccountCreatedAt(accountId: string): string {
   }
   return createdAt;
 }
+
+/** Remove the first-sign-in timestamp this app recorded for an account. */
+export function clearAccountCreatedAt(accountId: string): void {
+  const index = readAccountCreatedAtIndex();
+  if (!(accountId in index)) return;
+
+  delete index[accountId];
+  try {
+    window.localStorage.setItem(ACCOUNT_CREATED_AT_KEY, JSON.stringify(index));
+  } catch {
+    // The session is cleared separately; a stale timestamp alone is harmless.
+  }
+}
