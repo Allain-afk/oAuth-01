@@ -257,6 +257,7 @@ export function Dashboard() {
                 onAddEntry={vault.addEntry}
                 onUpdateEntry={vault.updateEntry}
                 onDeleteEntry={vault.deleteEntry}
+                onDeleteCorruptedEntries={vault.deleteCorruptedEntries}
               />
             )
           ) : activeView === 'security' ? (

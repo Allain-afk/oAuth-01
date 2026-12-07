@@ -276,21 +276,55 @@ export async function batchCreateEncryptedAccounts(
   }
 }
 
-export async function batchUpdateEncryptedAccounts(
-  uid: string,
+export const ATOMIC_UPGRADE_MAX_ACCOUNTS = 490;
+
+export async function atomicUpgradeVaultToV2(
+  user: SessionUser,
+  meta: VaultMeta,
   updates: Array<{ id: string; record: EncryptedAccountRecord }>,
+): Promise<void> {
+  if (updates.length > ATOMIC_UPGRADE_MAX_ACCOUNTS) {
+    throw new Error(
+      `Atomic upgrade supports up to ${ATOMIC_UPGRADE_MAX_ACCOUNTS} entries at once. Export a backup and upgrade with fewer entries.`,
+    );
+  }
+
+  const firestore = getDb();
+  const batch = writeBatch(firestore);
+
+  batch.set(
+    doc(firestore, 'users', user.id),
+    {
+      email: user.email,
+      name: user.name,
+      lastSignInAt: serverTimestamp(),
+      vaultMeta: meta,
+    },
+    { merge: true },
+  );
+
+  for (const item of updates) {
+    batch.update(doc(firestore, 'users', user.id, 'accounts', item.id), {
+      iv: item.record.iv,
+      ciphertext: item.record.ciphertext,
+      version: item.record.version,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await batch.commit();
+}
+
+export async function batchDeleteEncryptedAccounts(
+  uid: string,
+  accountIds: string[],
 ): Promise<void> {
   const firestore = getDb();
 
-  for (let i = 0; i < updates.length; i += 450) {
+  for (let i = 0; i < accountIds.length; i += 450) {
     const batch = writeBatch(firestore);
-    for (const item of updates.slice(i, i + 450)) {
-      batch.update(doc(firestore, 'users', uid, 'accounts', item.id), {
-        iv: item.record.iv,
-        ciphertext: item.record.ciphertext,
-        version: item.record.version,
-        updatedAt: serverTimestamp(),
-      });
+    for (const id of accountIds.slice(i, i + 450)) {
+      batch.delete(doc(firestore, 'users', uid, 'accounts', id));
     }
     await batch.commit();
   }

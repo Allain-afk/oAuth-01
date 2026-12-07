@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FirebaseError } from 'firebase/app';
 import {
   changePassphraseForVault,
   createVaultSetup,
@@ -13,8 +14,10 @@ import {
 } from '../lib/crypto';
 import { createPasskeySlot, unlockVaultWithPasskeys } from '../lib/passkey';
 import {
+  ATOMIC_UPGRADE_MAX_ACCOUNTS,
+  atomicUpgradeVaultToV2,
   batchCreateEncryptedAccounts,
-  batchUpdateEncryptedAccounts,
+  batchDeleteEncryptedAccounts,
   createEncryptedAccount,
   createPasskeyRecord,
   deleteEncryptedAccount,
@@ -70,6 +73,9 @@ function normalizeSecretPayload(raw: unknown): AccountSecretPayload {
 }
 
 function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof FirebaseError && err.code === 'permission-denied') {
+    return 'Missing or insufficient Firestore permissions. Publish the latest firestore.rules in Firebase Console → Firestore Database → Rules, then try again.';
+  }
   if (err instanceof Error && err.message.trim().length > 0) {
     return err.message;
   }
@@ -131,6 +137,7 @@ export interface UseVaultResult {
   addEntry: (payload: AccountSecretPayload) => Promise<boolean>;
   updateEntry: (id: string, payload: AccountSecretPayload) => Promise<boolean>;
   deleteEntry: (id: string) => Promise<boolean>;
+  deleteCorruptedEntries: () => Promise<number>;
   exportEncryptedBackup: () => EncryptedVaultBackup | null;
   importEncryptedBackup: (
     rawBackup: unknown,
@@ -639,11 +646,13 @@ export function useVault(user: SessionUser | null): UseVaultResult {
           });
         }
 
-        if (updates.length > 0) {
-          await batchUpdateEncryptedAccounts(user.id, updates);
+        if (updates.length > ATOMIC_UPGRADE_MAX_ACCOUNTS) {
+          throw new Error(
+            `Atomic upgrade supports up to ${ATOMIC_UPGRADE_MAX_ACCOUNTS} entries at once. Export a backup and reduce entries before upgrading.`,
+          );
         }
 
-        await saveVaultMeta(user, newMeta);
+        await atomicUpgradeVaultToV2(user, newMeta, updates);
         lastActivityRef.current = Date.now();
         setVaultMeta(newMeta);
         setVaultKey(newKey);
@@ -727,6 +736,26 @@ export function useVault(user: SessionUser | null): UseVaultResult {
     },
     [activeUid, vaultKey],
   );
+
+  const deleteCorruptedEntries = useCallback(async (): Promise<number> => {
+    if (!activeUid || !vaultKey) return 0;
+
+    const corruptedIds = entries.filter((entry) => entry.corrupted).map((entry) => entry.id);
+    if (corruptedIds.length === 0) return 0;
+
+    setIsBusy(true);
+    setError(null);
+    try {
+      await batchDeleteEncryptedAccounts(activeUid, corruptedIds);
+      lastActivityRef.current = Date.now();
+      return corruptedIds.length;
+    } catch (err) {
+      setError(getErrorMessage(err, 'Failed to remove unreadable entries.'));
+      return 0;
+    } finally {
+      setIsBusy(false);
+    }
+  }, [activeUid, vaultKey, entries]);
 
   const exportEncryptedBackup = useCallback((): EncryptedVaultBackup | null => {
     if (!vaultMeta || status !== 'unlocked') return null;
@@ -855,6 +884,7 @@ export function useVault(user: SessionUser | null): UseVaultResult {
     addEntry,
     updateEntry,
     deleteEntry,
+    deleteCorruptedEntries,
     exportEncryptedBackup,
     importEncryptedBackup,
   };

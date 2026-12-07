@@ -21,6 +21,7 @@ interface VaultSectionProps {
   onAddEntry: (payload: AccountSecretPayload) => Promise<boolean>;
   onUpdateEntry: (id: string, payload: AccountSecretPayload) => Promise<boolean>;
   onDeleteEntry: (id: string) => Promise<boolean>;
+  onDeleteCorruptedEntries: () => Promise<number>;
 }
 
 const CLIPBOARD_CLEAR_MS = 30_000;
@@ -37,6 +38,7 @@ export function VaultSection({
   onAddEntry,
   onUpdateEntry,
   onDeleteEntry,
+  onDeleteCorruptedEntries,
 }: VaultSectionProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
@@ -50,9 +52,14 @@ export function VaultSection({
   const [entryToDelete, setEntryToDelete] = useState<DecryptedAccountEntry | null>(null);
   const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
 
+  const [isDeleteCorruptedOpen, setIsDeleteCorruptedOpen] = useState(false);
+  const deleteCorruptedDialogRef = useRef<HTMLDialogElement | null>(null);
+
   const searchInputId = useId();
   const deleteHeadingId = useId();
   const deleteDescId = useId();
+  const deleteCorruptedHeadingId = useId();
+  const deleteCorruptedDescId = useId();
 
   const clipboardTimerRef = useRef<number | undefined>(undefined);
   const copyFeedbackTimerRef = useRef<number | undefined>(undefined);
@@ -75,6 +82,21 @@ export function VaultSection({
       dialog.close();
     }
   }, [entryToDelete]);
+
+  useEffect(() => {
+    const dialog = deleteCorruptedDialogRef.current;
+    if (!dialog) return;
+    if (isDeleteCorruptedOpen) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [isDeleteCorruptedOpen]);
+
+  const corruptedCount = useMemo(
+    () => entries.filter((entry) => entry.corrupted).length,
+    [entries],
+  );
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -162,6 +184,21 @@ export function VaultSection({
     }
   };
 
+  const handleConfirmDeleteCorrupted = async (): Promise<void> => {
+    const removed = await onDeleteCorruptedEntries();
+    if (removed > 0) {
+      setIsDeleteCorruptedOpen(false);
+      window.setTimeout(
+        () =>
+          onNotify(
+            `Removed ${removed} unreadable ${removed === 1 ? 'entry' : 'entries'} from your vault.`,
+            'info',
+          ),
+        50,
+      );
+    }
+  };
+
   const headingTitle = selectedCategory === 'All' ? 'All Accounts' : selectedCategory;
 
   return (
@@ -209,6 +246,29 @@ export function VaultSection({
             className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 text-xs font-medium text-amber-900 hover:bg-amber-100"
           >
             Upgrade in Security
+          </button>
+        </div>
+      ) : null}
+
+      {corruptedCount > 0 ? (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-2xl border border-red-200 bg-red-50/80 px-4 py-3 text-sm text-red-950 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p className="text-xs leading-5">
+            <span className="font-semibold">
+              {corruptedCount} {corruptedCount === 1 ? 'entry' : 'entries'} cannot be decrypted
+            </span>{' '}
+            with the current vault key. If you have an earlier JSON backup, restore it after
+            clearing unreadable entries.
+          </p>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => setIsDeleteCorruptedOpen(true)}
+            className="inline-flex min-h-8 shrink-0 items-center justify-center rounded-lg border border-red-300 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-60"
+          >
+            Remove unreadable entries
           </button>
         </div>
       ) : null}
@@ -394,6 +454,53 @@ export function VaultSection({
           >
             {isBusy ? <ButtonSpinner /> : null}
             {isBusy ? 'Deleting…' : 'Delete account entry'}
+          </button>
+        </div>
+      </dialog>
+
+      {/* Remove all unreadable/corrupted entries native <dialog> */}
+      <dialog
+        ref={deleteCorruptedDialogRef}
+        aria-labelledby={deleteCorruptedHeadingId}
+        aria-describedby={deleteCorruptedDescId}
+        onCancel={(event) => {
+          if (isBusy) {
+            event.preventDefault();
+            return;
+          }
+          setIsDeleteCorruptedOpen(false);
+        }}
+        className="m-auto w-[min(100%-2rem,28rem)] rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl"
+      >
+        <h1
+          id={deleteCorruptedHeadingId}
+          className="text-base font-semibold tracking-tight text-slate-900"
+        >
+          Remove unreadable entries?
+        </h1>
+        <p id={deleteCorruptedDescId} className="mt-2 text-sm leading-6 text-slate-500">
+          This will permanently delete the {corruptedCount} unreadable{' '}
+          {corruptedCount === 1 ? 'entry' : 'entries'} from Cloud Firestore across all devices.
+          This cannot be undone.
+        </p>
+        <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            autoFocus
+            disabled={isBusy}
+            onClick={() => setIsDeleteCorruptedOpen(false)}
+            className="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 shadow-xs hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-60"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleConfirmDeleteCorrupted()}
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-red-600 px-3.5 text-sm font-medium text-white shadow-xs hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 disabled:opacity-60"
+          >
+            {isBusy ? <ButtonSpinner /> : null}
+            {isBusy ? 'Removing…' : 'Remove unreadable entries'}
           </button>
         </div>
       </dialog>
