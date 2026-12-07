@@ -115,16 +115,12 @@ export async function fetchVaultMeta(uid: string): Promise<VaultMeta | null> {
 
 export async function saveVaultMeta(user: SessionUser, meta: VaultMeta): Promise<void> {
   const firestore = getDb();
-  await setDoc(
-    doc(firestore, 'users', user.id),
-    {
-      email: user.email,
-      name: user.name,
-      lastSignInAt: serverTimestamp(),
-      vaultMeta: meta,
-    },
-    { merge: true },
-  );
+  await setDoc(doc(firestore, 'users', user.id), {
+    email: user.email,
+    name: user.name,
+    lastSignInAt: serverTimestamp(),
+    vaultMeta: meta,
+  });
 }
 
 export async function fetchPasskeys(uid: string): Promise<PasskeyRecord[]> {
@@ -292,16 +288,12 @@ export async function atomicUpgradeVaultToV2(
   const firestore = getDb();
   const batch = writeBatch(firestore);
 
-  batch.set(
-    doc(firestore, 'users', user.id),
-    {
-      email: user.email,
-      name: user.name,
-      lastSignInAt: serverTimestamp(),
-      vaultMeta: meta,
-    },
-    { merge: true },
-  );
+  batch.set(doc(firestore, 'users', user.id), {
+    email: user.email,
+    name: user.name,
+    lastSignInAt: serverTimestamp(),
+    vaultMeta: meta,
+  });
 
   for (const item of updates) {
     batch.update(doc(firestore, 'users', user.id, 'accounts', item.id), {
